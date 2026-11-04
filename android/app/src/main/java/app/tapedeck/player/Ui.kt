@@ -37,17 +37,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -164,6 +156,31 @@ private fun Player.snapshot(): PlayerUi {
         hasNext = hasNextMediaItem(),
         error = playerError?.let { it.cause?.message ?: it.message },
     )
+}
+
+/** Shown while saved songs move to the place chosen in Settings. */
+@Composable
+fun MovingScreen() {
+    Surface(color = Background, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Moving your saved songs…", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.6f), color = Color(0xFF4592A2), trackColor = Line)
+            Spacer(Modifier.height(12.dp))
+            Text("This can take a minute for a big library.", color = Smoke, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Restarts Tapedeck (for moving saved songs, which can't happen while they're open). */
+private fun restartApp(context: Context) {
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+    context.startActivity(Intent.makeRestartActivityTask(launch.component))
+    Runtime.getRuntime().exit(0)
 }
 
 /** Android's page for Tapedeck, which shows the storage its saved songs use. */
@@ -466,7 +483,7 @@ private fun SavingPanel(
     ) {
         if (status.saved >= status.total) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.DownloadDone, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Icon(TapedeckIcons.DownloadDone, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("All ${songCount(status.total)} are on this phone (${formatBytes(status.bytes)}) and play offline.",
                     color = Smoke, style = MaterialTheme.typography.bodySmall)
@@ -547,7 +564,7 @@ private fun CategoryCard(category: Category, onOpen: () -> Unit, onPlay: (Boolea
                 Text(summary(category.songs), color = Smoke, style = MaterialTheme.typography.bodySmall)
             }
             IconButton(onClick = { onPlay(true) }, enabled = category.songs.isNotEmpty()) {
-                Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle")
+                Icon(TapedeckIcons.Shuffle, contentDescription = "Shuffle")
             }
             FilledIconButton(onClick = { onPlay(false) }, enabled = category.songs.isNotEmpty()) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Play")
@@ -634,7 +651,7 @@ private fun CategoryScreen(
                             Text("Play")
                         }
                         OutlinedButton(onClick = { onPlay(null, true) }, enabled = category.songs.isNotEmpty()) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = null)
+                            Icon(TapedeckIcons.Shuffle, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
                             Text("Shuffle")
                         }
@@ -726,7 +743,7 @@ private fun SongRow(
             }
         }
         if (saved) {
-            Icon(Icons.Filled.DownloadDone, contentDescription = "Saved on this phone", tint = Smoke,
+            Icon(TapedeckIcons.DownloadDone, contentDescription = "Saved on this phone", tint = Smoke,
                 modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
         }
@@ -789,7 +806,7 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?) {
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = { controller?.seekToPrevious() }) {
-                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous")
+                Icon(TapedeckIcons.SkipPrevious, contentDescription = "Previous")
             }
             FilledIconButton(onClick = {
                 controller?.let {
@@ -801,11 +818,11 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?) {
                     }
                 }
             }) {
-                Icon(if (state.wantsToPlay) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                Icon(if (state.wantsToPlay) TapedeckIcons.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (state.wantsToPlay) "Pause" else "Play")
             }
             IconButton(onClick = { controller?.seekToNextMediaItem() }, enabled = state.hasNext) {
-                Icon(Icons.Filled.SkipNext, contentDescription = "Next")
+                Icon(TapedeckIcons.SkipNext, contentDescription = "Next")
             }
             IconButton(onClick = {
                 controller?.let {
@@ -813,7 +830,7 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?) {
                     else Player.REPEAT_MODE_ONE
                 }
             }) {
-                Icon(Icons.Filled.RepeatOne, contentDescription = "Repeat this song", tint = if (state.repeatOne) accent else Smoke)
+                Icon(TapedeckIcons.RepeatOne, contentDescription = "Repeat this song", tint = if (state.repeatOne) accent else Smoke)
             }
         }
         Row(
@@ -918,7 +935,7 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Filled.QrCodeScanner, contentDescription = null)
+                Icon(TapedeckIcons.QrCodeScanner, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Scan QR code")
             }
@@ -941,7 +958,7 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
                     },
                     enabled = !busy,
                 ) {
-                    Icon(Icons.Filled.ContentPaste, contentDescription = null)
+                    Icon(TapedeckIcons.ContentPaste, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Paste")
                 }
@@ -1029,7 +1046,7 @@ private fun SettingsScreen(
                         trackColor = Line,
                     )
                 }
-                Icon(Icons.Filled.DownloadDone, contentDescription = null, tint = accent)
+                Icon(TapedeckIcons.DownloadDone, contentDescription = null, tint = accent)
             }
             for (row in PRESETS.chunked(4)) {  // two rows of four fit every phone
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1136,6 +1153,30 @@ private fun SettingsScreen(
             HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 4.dp))
             Text("Saved songs folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(Offline.folderPath(context), style = MaterialTheme.typography.bodySmall)
+            val places = remember { Offline.places(context) }
+            var place by remember { mutableStateOf(Offline.nextPlace(context) ?: Offline.currentPlace(context)) }
+            if (places.size > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((key, label) in places) {
+                        FilterChip(
+                            selected = place == key,
+                            onClick = {
+                                place = key
+                                Offline.choosePlace(context, key)
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (place != Offline.currentPlace(context)) {
+                    Text("Your saved songs move there when Tapedeck restarts.", color = Smoke,
+                        style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { restartApp(context) }) { Text("Restart now") }
+                } else if (place != "private") {
+                    Text("Phone storage and SD cards can be reached from a computer over USB, in " +
+                        "Android/data/app.tapedeck.player.", color = Smoke, style = MaterialTheme.typography.bodySmall)
+                }
+            }
             Text("${songCount(status.saved)}, ${formatBytes(status.bytes)}. They're in Tapedeck's own " +
                 "storage, in the player's own format, so only Tapedeck can play them and file " +
                 "managers can't open the folder. Android's page for Tapedeck shows the space they use.",

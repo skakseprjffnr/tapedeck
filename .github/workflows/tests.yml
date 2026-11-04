@@ -1,0 +1,23 @@
+name: Tests
+
+# Every check, on every push: the desktop suites (against stand-ins for Qt), the Android sources,
+# the Windows build files, and the phone app's icons. Nothing here needs Qt, Android or Windows.
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install what the QR test reads codes with
+        run: python -m pip install --quiet numpy opencv-python-headless
+
+      - name: Run every check
+        run: python tests/run.py

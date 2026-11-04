@@ -1,8 +1,10 @@
 package app.tapedeck.player
 
 import android.content.Context
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.Base64
 import java.util.UUID
 import java.util.zip.Inflater
@@ -271,6 +273,8 @@ class LibraryStore(context: Context) {
     }
 
     private fun load() {
+        val temp = File(file.parentFile, "library.json.tmp")
+        if (!file.exists() && temp.exists()) temp.renameTo(file)  // a save cut short between its two steps
         if (!file.exists()) return
         try {
             val json = JSONObject(file.readText())
@@ -310,11 +314,16 @@ class LibraryStore(context: Context) {
         val text = JSONObject().put("version", 1).put("accent", _accent.value)
             .put("computer_accent", computerAccent ?: "").put("match_computer", _matchComputer.value)
             .put("categories", list).toString()
-        val temp = File(file.parentFile, "library.json.tmp")
-        temp.writeText(text)
-        if (!temp.renameTo(file)) {  // write-then-rename, so a crash can't leave half a file
-            file.delete()
-            temp.renameTo(file)
+        try {
+            val temp = File(file.parentFile, "library.json.tmp")
+            temp.writeText(text)
+            if (!temp.renameTo(file)) {  // write-then-rename, so a crash can't leave half a file
+                file.delete()
+                temp.renameTo(file)
+            }
+        } catch (e: IOException) {
+            // A full phone, say: the library stays as it is in the app; the next change tries again.
+            Log.w("Tapedeck", "Couldn't save the library", e)
         }
     }
 }

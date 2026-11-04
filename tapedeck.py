@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import getpass
 import glob
 import heapq
 import html
@@ -32,6 +33,7 @@ import random
 import re
 import secrets
 import shutil
+import threading
 import sys
 import tempfile
 import time
@@ -44,7 +46,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 from PySide6.QtCore import (
-    QCoreApplication, QEasingCurve, QEvent, QObject, QPoint, QPointF, QProcess, QPropertyAnimation,
+    QCoreApplication, QEasingCurve, QEvent, QLockFile, QObject, QPoint, QPointF, QProcess,
+    QPropertyAnimation,
     QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
@@ -52,7 +55,7 @@ from PySide6.QtGui import (
     QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut, QTextOption,
 )
 from PySide6.QtNetwork import (
-    QAbstractSocket, QHostAddress, QLocalSocket, QNetworkAccessManager, QNetworkInterface,
+    QAbstractSocket, QHostAddress, QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkInterface,
     QNetworkReply, QNetworkRequest, QTcpServer,
 )
 from PySide6.QtWidgets import (
@@ -66,7 +69,7 @@ from PySide6.QtWidgets import (
 APP_NAME = "Tapedeck"
 APP_ID = "tapedeck"
 IS_WINDOWS = sys.platform == "win32"
-VERSION = "0.12.0"
+VERSION = "1.0.0"
 
 # ── Design tokens ────────────────────────────────────────────────────────────
 # Strict black and white. The accent only marks actions and what is playing.
@@ -130,7 +133,7 @@ def contrast(a: str, b: str) -> float:
 
 
 def accent_palette(color: str) -> dict[str, str]:
-    if color == DEFAULT_ACCENT:
+    if color == DEFAULT_ACCENT and BLACK == "#000000":  # the hand-tuned shades assume black
         return {"ACCENT": color, "ACCENT_HI": "#56a7b8", "ACCENT_LO": "#387985",
                 "ACCENT_WASH": "#0c1a1d", "ACCENT_DIM_BG": "#17292d", "ACCENT_DIM_FG": "#4f6c72",
                 "ON_ACCENT": BLACK}
@@ -143,6 +146,41 @@ def accent_palette(color: str) -> dict[str, str]:
         "ACCENT_DIM_FG": mix(color, ASH, 0.5),
         "ON_ACCENT": BLACK if contrast(color, BLACK) >= contrast(color, WHITE) else WHITE,
     }
+
+
+# ── Appearance ───────────────────────────────────────────────────────────────
+# BLACK is the background and WHITE the text, whichever way round the theme has them.
+THEME_MODES = (("dark", "Tapedeck's dark theme"), ("system", "The system theme"))
+DARK_COLORS = {"BLACK": "#000000", "WHITE": "#ffffff", "SMOKE": "#9a9a9a", "ASH": "#5f5f5f",
+               "HAIRLINE": "#262626", "HAIRLINE_HI": "#3a3a3a", "HOVER": "#141414"}
+THEME = {"mode": "dark"}
+
+
+def system_colors() -> tuple[dict[str, str], str]:
+    """Tapedeck's colors from the system palette (KDE's color scheme, or GTK's when Qt uses
+    its GTK theme), and the system's accent."""
+    palette = QApplication.palette()
+    role = QPalette.ColorRole
+    background = palette.color(role.Window).name()
+    text = palette.color(role.WindowText).name()
+    colors = {"BLACK": background, "WHITE": text}
+    for name, amount in (("SMOKE", 0.38), ("ASH", 0.62), ("HAIRLINE", 0.85),
+                         ("HAIRLINE_HI", 0.77), ("HOVER", 0.92)):
+        colors[name] = mix(text, background, amount)
+    return colors, palette.color(role.Highlight).name()
+
+
+def set_theme(mode: str, accent: str) -> str:
+    """Use Tapedeck's dark colors with this accent, or the system's colors and accent."""
+    THEME["mode"] = mode if mode in dict(THEME_MODES) else "dark"
+    colors, system_accent = DARK_COLORS, ""
+    if THEME["mode"] == "system" and QApplication.instance() is not None:
+        try:
+            colors, system_accent = system_colors()
+        except Exception:  # an unusual platform theme: keep Tapedeck's look
+            colors, system_accent = DARK_COLORS, ""
+    globals().update(colors)
+    return set_accent(system_accent or accent)
 
 
 def set_accent(color: str) -> str:
@@ -507,6 +545,7 @@ class Library(QObject):
     categorySongsChanged = Signal(str)  # category id: membership or order changed
     songChanged = Signal(str)           # song id: title or details changed
     videosForgotten = Signal(list)      # video ids no song uses any more
+    saveFailed = Signal(str)            # why it couldn't be written (it stays in memory)
     categoryRenamed = Signal(str)       # category id: title or subtitle changed
 
     def __init__(self, path: Path) -> None:
@@ -554,15 +593,31 @@ class Library(QObject):
         """Write the library. soon=True batches frequent background updates into one write."""
         if soon:
             if self._write_timer is None:
-                self._write_timer = QTimer(self)
-                self._write_timer.setSingleShot(True)
-                self._write_timer.setInterval(1500)
-                self._write_timer.timeout.connect(self.save)
+                self._write_timer = single_shot(self, self.save, 1500)
             self._write_timer.start()
             return
         if self._write_timer is not None:
             self._write_timer.stop()
-        self._write()
+        try:
+            self._write()
+        except OSError as exc:  # a full disk, say: nothing is lost while Tapedeck stays open
+            log.error("Couldn't save the library: %s", exc)
+            self.saveFailed.emit(exc.strerror or str(exc))
+
+    def backup(self, keep: int = 7) -> None:
+        """A copy of the library once a day, the last few kept: a safety net."""
+        if not self.path.is_file():
+            return
+        folder = self.path.parent / "backups"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            today = folder / f"library-{time.strftime('%Y-%m-%d')}.json"
+            if not today.exists():
+                shutil.copy2(self.path, today)
+            for old in sorted(folder.glob("library-*.json"))[:-keep]:
+                old.unlink()
+        except OSError as exc:
+            log.warning("Couldn't back up the library: %s", exc)
 
     def flush(self) -> None:
         """Write anything still waiting (on quit)."""
@@ -871,11 +926,16 @@ class MetaFetcher(QObject):
     def is_pending(self, video_id: str) -> bool:
         return self._pending.get(video_id, 0) > 0
 
+    @property
+    def can_look_up(self) -> bool:
+        """Song lengths come from yt-dlp, or NewPipe when that's the downloader."""
+        return self.has_ytdlp or newpipe_wanted()
+
     def request(self, video_id: str, need_duration: bool = True) -> None:
         if self.is_pending(video_id):
             return
         entry = self.info.get(video_id)
-        if entry and entry["title"] and (entry["duration"] is not None or not self.has_ytdlp
+        if entry and entry["title"] and (entry["duration"] is not None or not self.can_look_up
                                          or not need_duration):
             return
         if entry is None:
@@ -886,7 +946,7 @@ class MetaFetcher(QObject):
         self._start_oembed(video_id)
         if not need_duration:
             return
-        if self.has_ytdlp:
+        if self.can_look_up:
             self._pending[video_id] += 1
             self._queue.append(video_id)
             self._pump()
@@ -929,19 +989,48 @@ class MetaFetcher(QObject):
             video_id = self._queue.popleft()
             if video_id in self._processes:
                 continue
-            process = QProcess(self)
-            process.setProgram(tool("yt-dlp"))
-            process.setArguments([
-                "-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error",
-                "--socket-timeout", "15", *account_args(process), watch_url(video_id),
-            ])
-            process.finished.connect(
-                lambda code, _status, p=process, v=video_id: self._ytdlp_done(p, v, code))
-            process.errorOccurred.connect(
-                lambda error, p=process, v=video_id: self._ytdlp_error(p, v, error))
-            self._processes[video_id] = process
-            QTimer.singleShot(90_000, lambda p=process, v=video_id: self._timeout(p, v))
-            process.start()
+            if newpipe_wanted():
+                self._start_newpipe(video_id)
+            else:
+                self._start_ytdlp(video_id)
+
+    def _start_newpipe(self, video_id: str) -> None:
+        call = NewPipeCall(["info", video_id], self)
+        call.answered.connect(lambda data, problem, c=call, v=video_id: self._newpipe_done(c, v, data))
+        self._processes[video_id] = call
+        QTimer.singleShot(90_000, lambda c=call, v=video_id: self._timeout(c, v))
+        call.start()
+
+    def _newpipe_done(self, call, video_id: str, data) -> None:
+        if self._processes.get(video_id) is not call:
+            return
+        del self._processes[video_id]
+        if not isinstance(data, dict):
+            self._start_ytdlp(video_id)  # NewPipe couldn't: yt-dlp may
+            return
+        entry = self.info[video_id]
+        entry["title"] = data.get("title") or entry["title"]
+        entry["channel"] = data.get("channel") or data.get("uploader") or entry["channel"]
+        if data.get("duration") is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                entry["duration"] = int(round(float(data["duration"])))
+        self._finish(video_id)
+        self._pump()
+
+    def _start_ytdlp(self, video_id: str) -> None:
+        process = QProcess(self)
+        process.setProgram(tool("yt-dlp"))
+        process.setArguments([
+            "-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error",
+            "--socket-timeout", "15", *account_args(process), watch_url(video_id),
+        ])
+        process.finished.connect(
+            lambda code, _status, p=process, v=video_id: self._ytdlp_done(p, v, code))
+        process.errorOccurred.connect(
+            lambda error, p=process, v=video_id: self._ytdlp_error(p, v, error))
+        self._processes[video_id] = process
+        QTimer.singleShot(90_000, lambda p=process, v=video_id: self._timeout(p, v))
+        process.start()
 
     def _timeout(self, process: QProcess, video_id: str) -> None:
         if self._processes.get(video_id) is process:
@@ -1034,52 +1123,48 @@ def describe_playlist_failure(lines: list[str]) -> str:
     return describe_failure(lines)
 
 
-class PlaylistJob(QObject):
-    """Reads a playlist's videos with yt-dlp: titles and lengths only, nothing downloaded."""
+def single_shot(parent: QObject, slot, interval: int | None = None) -> QTimer:
+    """A timer that fires once (after interval ms, or whatever start() is given)."""
+    timer = QTimer(parent)
+    timer.setSingleShot(True)
+    if interval is not None:
+        timer.setInterval(interval)
+    timer.timeout.connect(slot)
+    return timer
+
+
+class YtDlpJob(QObject):
+    """One yt-dlp run with a time limit. Subclasses give its arguments (start) and read its
+    answer (answered); this does the rest: starting it, timing out, a missing yt-dlp."""
 
     done = Signal(object)  # the job itself
-    TIMEOUT_MS = 120_000
+    TIMEOUT_MS = 60_000
+    NEEDS = "This needs yt-dlp. "
+    TOO_SLOW = "YouTube took too long to answer. Try again in a moment."
 
-    def __init__(self, list_id: str, video_id: str = "", parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self.list_id = list_id
-        self.video_id = video_id
-        self.title = ""
-        self.channel = ""
-        self.entries: list[dict] = []
-        self.unavailable = 0
-        self.kind = "playlist"  # the same fields as an ImportBatch, so either can be imported
-        self.subtitle = ""
-        self.share_id = ""
         self.error = ""
         self.cancelled = False
         self._process: QProcess | None = None
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._timed_out)
+        self._started = 0.0
+        self._timer = single_shot(self, self._timed_out)
 
-    def start(self) -> None:
+    def _run(self, build) -> None:
+        """Start yt-dlp with build(process) as its arguments (sign-in needs the process)."""
         process = QProcess(self)
-        args = ["-J", "--flat-playlist", "--socket-timeout", "15", *account_args(process),
-                playlist_url(self.list_id, self.video_id)]
+        args = build(process)
         process.setProgram(tool("yt-dlp"))
         process.setArguments(args)
-        process.finished.connect(
-            lambda code, status, p=process: self._finished(p, code, status))
+        process.finished.connect(lambda code, status, p=process: self._finished(p, code, status))
         process.errorOccurred.connect(lambda error, p=process: self._start_failed(p, error))
         self._process = process
-        log.info("Reading playlist %s", self.list_id)
+        log.debug("yt-dlp %s", " ".join(args))
         self._timer.start(self.TIMEOUT_MS)
         process.start()
 
-    def cancel(self) -> None:
-        self.cancelled = True
-        self._timer.stop()
-        process, self._process = self._process, None
-        if process is not None:
-            process.kill()
-            process.waitForFinished(500)
-            process.deleteLater()
+    def answered(self, ok: bool, out: str, lines: list[str], code: int) -> None:
+        raise NotImplementedError
 
     def _finished(self, process: QProcess, code: int, status) -> None:
         if process is not self._process:
@@ -1092,23 +1177,7 @@ class PlaylistJob(QObject):
         lines = [redact(line.strip()) for line in err.splitlines() if line.strip()]
         for line in lines:
             log.info("yt-dlp: %s", line)
-        data = None
-        if status == QProcess.ExitStatus.NormalExit and code == 0:
-            try:
-                data = json.loads(out)
-            except ValueError:
-                data = None
-        if isinstance(data, dict):
-            self.title = str(data.get("title") or "Imported playlist")
-            self.channel = str(data.get("channel") or data.get("uploader") or "")
-            self.entries, self.unavailable = playlist_entries(data)
-            if not self.entries:
-                self.error = "This playlist has no videos that can be played."
-            log.info("Playlist %s has %d playable songs (%d unavailable)", self.list_id,
-                     len(self.entries), self.unavailable)
-        else:
-            self.error = (describe_playlist_failure(lines) if lines
-                          else "yt-dlp couldn't read the playlist.")
+        self.answered(status == QProcess.ExitStatus.NormalExit and code == 0, out, lines, code)
         self.done.emit(self)
 
     def _start_failed(self, process: QProcess, error) -> None:
@@ -1117,7 +1186,7 @@ class PlaylistJob(QObject):
         self._process = None
         self._timer.stop()
         process.deleteLater()
-        self.error = "Importing needs yt-dlp. " + install_hint("yt-dlp")
+        self.error = self.NEEDS + install_hint("yt-dlp")
         self.done.emit(self)
 
     def _timed_out(self) -> None:
@@ -1127,8 +1196,90 @@ class PlaylistJob(QObject):
         process.kill()
         process.waitForFinished(500)
         process.deleteLater()
-        self.error = "YouTube took too long to list the playlist. Try again in a moment."
+        log.warning("yt-dlp took too long (%s)", type(self).__name__)
+        self.error = self.TOO_SLOW
         self.done.emit(self)
+
+    def _stop(self) -> None:
+        self.cancelled = True
+        self._timer.stop()
+        process, self._process = self._process, None
+        if process is not None:
+            process.kill()
+            process.waitForFinished(500)
+            process.deleteLater()
+
+
+class PlaylistJob(YtDlpJob):
+    """Reads a playlist's videos (NewPipe or yt-dlp): titles and lengths, nothing downloaded."""
+
+    TIMEOUT_MS = 120_000
+    NEEDS = "Importing needs yt-dlp. "
+    TOO_SLOW = "YouTube took too long to list the playlist. Try again in a moment."
+
+    def __init__(self, list_id: str, video_id: str = "", parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.list_id = list_id
+        self.video_id = video_id
+        self.title = ""
+        self.channel = ""
+        self.entries: list[dict] = []
+        self.unavailable = 0
+        self.kind = "playlist"  # the same fields as an ImportBatch, so either can be imported
+        self.subtitle = ""
+        self.share_id = ""
+        self._newpipe: NewPipeCall | None = None
+
+    def start(self) -> None:
+        if newpipe_wanted():
+            call = NewPipeCall(["playlist", playlist_url(self.list_id, self.video_id)], self,
+                               timeout_ms=180_000)
+            call.answered.connect(self._newpipe_answered)
+            self._newpipe = call
+            log.info("Reading playlist %s with NewPipe", self.list_id)
+            call.start()
+            return
+        self._start_ytdlp()
+
+    def _newpipe_answered(self, data, problem: str) -> None:
+        self._newpipe = None
+        if self.cancelled:
+            return
+        if isinstance(data, dict) and data.get("entries"):
+            self._use(data)
+            self.done.emit(self)
+            return
+        log.info("NewPipe couldn't read playlist %s (%s); asking yt-dlp", self.list_id, problem)
+        self._start_ytdlp()
+
+    def _use(self, data: dict) -> None:
+        self.title = str(data.get("title") or "Imported playlist")
+        self.channel = str(data.get("channel") or data.get("uploader") or "")
+        self.entries, self.unavailable = playlist_entries(data)
+        if not self.entries:
+            self.error = "This playlist has no videos that can be played."
+        log.info("Playlist %s has %d playable songs (%d unavailable)", self.list_id,
+                 len(self.entries), self.unavailable)
+
+    def _start_ytdlp(self) -> None:
+        log.info("Reading playlist %s", self.list_id)
+        self._run(lambda process: ["-J", "--flat-playlist", "--socket-timeout", "15",
+                                   *account_args(process), playlist_url(self.list_id, self.video_id)])
+
+    def cancel(self) -> None:
+        if self._newpipe is not None:
+            self._newpipe.kill()
+        self._stop()
+
+    def answered(self, ok: bool, out: str, lines: list[str], code: int) -> None:
+        data = None
+        if ok:
+            with contextlib.suppress(ValueError):
+                data = json.loads(out)
+        if isinstance(data, dict):
+            self._use(data)
+        else:
+            self.error = describe_playlist_failure(lines) if lines else "yt-dlp couldn't read the playlist."
 
 
 def song_count(count: int) -> str:
@@ -2023,99 +2174,94 @@ def find_saved_file(folder: Path, video_id: str, printed: str = "") -> Path | No
     return max(found, key=lambda path: path.stat().st_size) if found else None
 
 
-class DownloadJob(QObject):
-    """Saves one song's audio with yt-dlp."""
+class DownloadJob(YtDlpJob):
+    """Saves one song's audio: NewPipe finds the stream and Tapedeck downloads it in pieces,
+    or yt-dlp saves it."""
 
-    done = Signal(object)  # the job itself
     TIMEOUT_MS = 5 * 60_000
+    NEEDS = "Saving songs needs yt-dlp. "
+    TOO_SLOW = "Saving the song took too long."
 
     def __init__(self, video_id: str, folder: Path, priority: int,
-                 parent: QObject | None = None) -> None:
+                 parent: QObject | None = None, choice: tuple[str, str] | None = None) -> None:
         super().__init__(parent)
         self.video_id = video_id
+        self.choice = choice  # (format, quality) for this song, or None for Settings' choice
+        self._newpipe: NewPipeCall | None = None
+        self._piece: PieceDownload | None = None
+        self._target: Path | None = None
         self.folder = folder
         self.priority = priority
         self.path: Path | None = None
-        self.error = ""
-        self.cancelled = False
-        self._process: QProcess | None = None
-        self._started = 0.0
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._timed_out)
 
     def start(self) -> None:
-        args = [*save_format_args(), "--no-playlist", "--no-progress", "--quiet", "--no-mtime",
-                "--socket-timeout", "15", "--retries", "3",
-                "-P", str(self.folder), "-o", "%(id)s.%(ext)s",
-                "--print", "after_move:filepath", "--no-simulate"]
-        process = QProcess(self)
-        args += [*account_args(process), watch_url(self.video_id)]
-        process.setProgram(tool("yt-dlp"))
-        process.setArguments(args)
-        process.finished.connect(
-            lambda code, status, p=process: self._finished(p, code, status))
-        process.errorOccurred.connect(lambda error, p=process: self._start_failed(p, error))
-        self._process = process
         self._started = time.monotonic()
-        log.debug("yt-dlp %s", " ".join(args))
-        self._timer.start(self.TIMEOUT_MS)
-        process.start()
+        fmt = (self.choice or (AUDIO_CHOICE["format"], ""))[0]
+        if newpipe_wanted() and not (fmt == "mp3" and ffmpeg_available()):  # yt-dlp converts MP3s
+            call = NewPipeCall(["stream", self.video_id, *newpipe_audio_args(self.choice)], self)
+            call.answered.connect(self._newpipe_answered)
+            self._newpipe = call
+            call.start()
+            return
+        self._start_ytdlp()
+
+    def _newpipe_answered(self, data, problem: str) -> None:
+        self._newpipe = None
+        if self.cancelled:
+            return
+        url = str((data or {}).get("url") or "")
+        if url.startswith(("https://", "http://")):
+            ext = re.sub(r"[^a-z0-9]", "", str(data.get("ext") or "webm").lower()) or "webm"
+            self._target = self.folder / f"{self.video_id}.{ext}"
+            piece = PieceDownload(url, self._target, data.get("http_headers") or {}, self)
+            piece.finished.connect(self._pieces_done)
+            self._piece = piece
+            self._timer.start(self.TIMEOUT_MS)
+            piece.start()
+            return
+        log.info("NewPipe couldn't find %s (%s); saving it with yt-dlp", self.video_id, problem)
+        self._start_ytdlp()
+
+    def _pieces_done(self, ok: bool, problem: str) -> None:
+        self._piece = None
+        self._timer.stop()
+        if self.cancelled:
+            return
+        if ok:
+            self.path = self._target
+            log.info("Saved %s with NewPipe in %.1f s", self.video_id, time.monotonic() - self._started)
+            self.done.emit(self)
+        else:
+            log.info("NewPipe's download of %s failed (%s); saving it with yt-dlp", self.video_id, problem)
+            self._start_ytdlp()
+
+    def _start_ytdlp(self) -> None:
+        self._run(lambda process: [
+            *save_format_args(self.choice), "--no-playlist", "--no-progress", "--quiet", "--no-mtime",
+            "--socket-timeout", "15", "--retries", "3", "-P", str(self.folder), "-o", "%(id)s.%(ext)s",
+            "--print", "after_move:filepath", "--no-simulate", *account_args(process),
+            watch_url(self.video_id)])
 
     def cancel(self) -> None:
-        self.cancelled = True
-        self._timer.stop()
-        process, self._process = self._process, None
-        if process is not None:
-            process.kill()
-            process.waitForFinished(500)
-            process.deleteLater()
+        if self._newpipe is not None:
+            self._newpipe.kill()
+        if self._piece is not None:
+            self._piece.cancel()
+        self._stop()
         self.deleteLater()
 
-    def _finished(self, process: QProcess, code: int, status) -> None:
-        if process is not self._process:
-            return
-        self._process = None
-        self._timer.stop()
-        out = bytes(process.readAllStandardOutput()).decode("utf-8", "replace")
-        err = bytes(process.readAllStandardError()).decode("utf-8", "replace")
-        process.deleteLater()
-        lines = [redact(line.strip()) for line in err.splitlines() if line.strip()]
-        for line in lines:
-            log.info("yt-dlp: %s", line)
-        if status == QProcess.ExitStatus.NormalExit and code == 0:
+    def answered(self, ok: bool, out: str, lines: list[str], code: int) -> None:
+        if ok:
             self.path = find_saved_file(self.folder, self.video_id, out)
         if self.path is not None:
             try:
                 size = self.path.stat().st_size / 1e6
             except OSError:
                 size = 0.0
-            log.info("Saved %s (%.1f MB) in %.1f s", self.video_id, size,
-                     time.monotonic() - self._started)
+            log.info("Saved %s (%.1f MB) in %.1f s", self.video_id, size, time.monotonic() - self._started)
         else:
             self.error = describe_failure(lines) if lines else "yt-dlp didn't save the song."
             log.warning("Couldn't save %s: %s", self.video_id, self.error)
-        self.done.emit(self)
-
-    def _start_failed(self, process: QProcess, error) -> None:
-        if error != QProcess.ProcessError.FailedToStart or process is not self._process:
-            return
-        self._process = None
-        self._timer.stop()
-        process.deleteLater()
-        self.error = "Saving songs needs yt-dlp. " + install_hint("yt-dlp")
-        self.done.emit(self)
-
-    def _timed_out(self) -> None:
-        process, self._process = self._process, None
-        if process is None:
-            return
-        process.kill()
-        process.waitForFinished(500)
-        process.deleteLater()
-        self.error = "Saving the song took too long."
-        log.warning("Saving %s took too long", self.video_id)
-        self.done.emit(self)
 
 
 class AudioCache(QObject):
@@ -2124,6 +2270,8 @@ class AudioCache(QObject):
     changed = Signal()          # counts, size or activity changed
     saved = Signal(str)         # video id that's now saved
     failed = Signal(str, str)   # video id, why it couldn't be saved
+    moved = Signal(bool, str)   # the songs folder moved: whether everything came, what to say
+    _move_done = Signal(object, bool, str)  # from the moving thread, back to this one
 
     MAX_ACTIVE = 2
     RETRY_AFTER = 15 * 60
@@ -2141,13 +2289,14 @@ class AudioCache(QObject):
         self._seq = itertools.count()
         self._active: dict[str, DownloadJob] = {}
         self._retry_at: dict[str, float] = {}
+        self._choices: dict[str, tuple[str, str]] = {}  # per-song format and quality
+        self.moving = False
+        self._move_done.connect(self._finish_move)
         # Songs saved by hand: kept saved even with automatic saving off.
         pinned = settings.get("pinned_songs", [])
         self.pinned: set[str] = {v for v in pinned if isinstance(v, str)} if isinstance(pinned, list) else set()
         self._paused_until = 0.0
-        self._resume = QTimer(self)
-        self._resume.setSingleShot(True)
-        self._resume.timeout.connect(self._pump)
+        self._resume = single_shot(self, self._pump)
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -2251,9 +2400,65 @@ class AudioCache(QObject):
         self.changed.emit()
         self._pump()
 
-    def pin(self, video_ids: list[str]) -> None:
-        """Save these songs now, and keep them saved even with automatic saving off."""
+    def move_to(self, target: Path) -> None:
+        """Move every saved song (and the videos folder) to another folder, in the background.
+        moved reports how it went; saving resumes in the new folder."""
+        target = target.expanduser()
+        if target == self.folder:
+            self.moved.emit(True, "Songs are already saved there.")
+            return
+        for job in list(self._active.values()):
+            job.cancel()
+        self._active.clear()
+        self._heap.clear()
+        self._queued.clear()
+        source = self.folder
+        self.moving = True
+
+        def work() -> None:
+            moved = failed = 0
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                entries = list(source.iterdir()) if source.is_dir() else []
+            except OSError as exc:
+                self._move_done.emit(target, False, f"Couldn't use that folder: {exc.strerror or exc}")
+                return
+            for entry in entries:
+                destination = target / entry.name
+                try:
+                    if entry.is_dir() and destination.is_dir():  # merge "videos" into an existing one
+                        for inner in entry.iterdir():
+                            shutil.move(str(inner), str(destination / inner.name))
+                        entry.rmdir()
+                    else:
+                        shutil.move(str(entry), str(destination))
+                    moved += 1
+                except OSError:
+                    failed += 1
+            message = f"Moved {moved} item{'s' if moved != 1 else ''} to {pretty_path(target)}."
+            if failed:
+                message += f" {failed} couldn't be moved and stay in the old folder."
+            self._move_done.emit(target, failed == 0, message)
+
+        threading.Thread(target=work, name="move-songs", daemon=True).start()
+
+    def _finish_move(self, target: Path, ok: bool, message: str) -> None:
+        self.moving = False
+        self.folder = target
+        self.files.clear()
+        self._sizes.clear()
+        self._scan()
+        self.settings.set("downloads_dir", "" if target == AUDIO_DIR else str(target))
+        self.changed.emit()
+        self.moved.emit(ok, message)
+
+    def pin(self, video_ids: list[str], choice: tuple[str, str] | None = None) -> None:
+        """Save these songs now, and keep them saved even with automatic saving off.
+        choice is a (format, quality) for these songs instead of the one in Settings."""
         fresh = [video_id for video_id in video_ids if video_id]
+        if choice is not None:
+            for video_id in fresh:
+                self._choices[video_id] = choice
         self.pinned.update(fresh)
         self.settings.set("pinned_songs", sorted(self.pinned))
         for video_id in fresh:
@@ -2292,6 +2497,8 @@ class AudioCache(QObject):
 
     # Working through the queue
     def _pump(self) -> None:
+        if self.moving:  # a new file now would be left behind in the old folder
+            return
         now = time.monotonic()
         while len(self._active) < self.MAX_ACTIVE and self._heap:
             priority, _, video_id = self._heap[0]
@@ -2305,7 +2512,7 @@ class AudioCache(QObject):
             del self._queued[video_id]
             if video_id in self.files or video_id in self._active:
                 continue
-            job = DownloadJob(video_id, self.folder, priority, self)
+            job = DownloadJob(video_id, self.folder, priority, self, self._choices.pop(video_id, None))
             job.done.connect(self._done)
             self._active[video_id] = job
             job.start()
@@ -2338,6 +2545,369 @@ class AudioCache(QObject):
 # is looked up with yt-dlp; YouTube refuses its stream (HTTP 403) until a few
 # seconds after the lookup ("available_at"), so Tapedeck waits that out.
 
+# ── Downloaders ──────────────────────────────────────────────────────────────
+# yt-dlp, or NewPipe: NewPipeExtractor (the library the phone app uses) through a small Java
+# helper. NewPipe finds songs quicker and needs no JavaScript runtime, but it can't sign in, so
+# anything it can't get (age-restricted songs, say) comes through yt-dlp instead.
+DOWNLOADERS = (("ytdlp", "yt-dlp"), ("newpipe", "NewPipe"))
+DOWNLOADER = {"name": "ytdlp"}
+NEWPIPE_JAR = "tapedeck-newpipe.jar"
+
+
+def set_downloader(name: str) -> None:
+    DOWNLOADER["name"] = name if name in dict(DOWNLOADERS) else "ytdlp"
+
+
+def newpipe_jar() -> Path | None:
+    here = Path(__file__).resolve().parent
+    places = [here / NEWPIPE_JAR, here / "desktop" / "newpipe" / "build" / "libs" / NEWPIPE_JAR,
+              Path("/usr/share/tapedeck") / NEWPIPE_JAR, DATA_DIR / NEWPIPE_JAR]
+    tools = bundled_tools()
+    if tools is not None:
+        places.insert(0, tools / NEWPIPE_JAR)
+    return next((place for place in places if place.is_file()), None)
+
+
+def java_command() -> str | None:
+    home = os.environ.get("JAVA_HOME")
+    if home:
+        candidate = Path(home) / "bin" / ("java.exe" if IS_WINDOWS else "java")
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("java")
+
+
+def newpipe_problem() -> str:
+    """Why NewPipe can't be used on this computer, or "" when it can."""
+    if newpipe_jar() is None:
+        return "Tapedeck's NewPipe helper isn't installed. " + (
+            "Reinstall Tapedeck." if IS_WINDOWS else "Rebuild the package with makepkg -si to include it.")
+    if java_command() is None:
+        return "NewPipe needs Java 17 or later. " + (
+            "Install it (winget install EclipseAdoptium.Temurin.21.JRE), then restart Tapedeck."
+            if IS_WINDOWS else "Install it with: sudo pacman -S jre-openjdk")
+    return ""
+
+
+def newpipe_wanted() -> bool:
+    return DOWNLOADER["name"] == "newpipe" and not newpipe_problem()
+
+
+def newpipe_audio_args(choice: tuple[str, str] | None = None) -> list[str]:
+    fmt, quality = choice or (AUDIO_CHOICE["format"], AUDIO_CHOICE["quality"])
+    return ["--format", fmt if fmt in ("opus", "aac") else "auto", "--quality", quality]
+
+
+class NewPipeService(QObject):
+    """One NewPipe helper kept running for every lookup, so Java starts once rather than per
+    song. When it can't run, each lookup starts a helper of its own instead."""
+
+    RETRY_AFTER = 10 * 60  # seconds to wait after it stopped twice right after starting
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.process: QProcess | None = None
+        self.pending: dict[int, "NewPipeCall"] = {}
+        self._next = 1
+        self._buffer = b""
+        self._quick_exits = 0
+        self._broken_until = 0.0
+        self._started_at = 0.0
+
+    def submit(self, call: "NewPipeCall") -> bool:
+        """Hand the call to the running helper; False means it should run on its own."""
+        if time.monotonic() < self._broken_until:
+            return False
+        if self.process is None and not self._start():
+            return False
+        request = self._next
+        self._next += 1
+        self.pending[request] = call
+        call.request = request
+        self.process.write(("\t".join([str(request), *call.args]) + "\n").encode("utf-8"))
+        return True
+
+    def forget(self, call: "NewPipeCall") -> None:
+        self.pending.pop(call.request, None)
+
+    def _start(self) -> bool:
+        java, jar = java_command(), newpipe_jar()
+        if java is None or jar is None:
+            return False
+        process = QProcess(self)
+        process.setProgram(java)
+        process.setArguments(["-XX:+UseSerialGC", "-Xmx256m", "-Xshare:auto", "-jar", str(jar), "serve"])
+        process.readyReadStandardOutput.connect(self._read)
+        process.finished.connect(lambda *_args, p=process: self._exited(p))
+        process.start()
+        if not process.waitForStarted(3000):
+            process.deleteLater()
+            self._stopped_quickly()
+            return False
+        self.process, self._buffer, self._started_at = process, b"", time.monotonic()
+        log.info("NewPipe helper running")
+        return True
+
+    def _read(self) -> None:
+        if self.process is None:
+            return
+        self._buffer += bytes(self.process.readAllStandardOutput())
+        *lines, self._buffer = self._buffer.split(b"\n")
+        for line in lines:
+            head, tab, body = line.decode("utf-8", "replace").partition("\t")
+            if tab and head.isdigit():  # anything else is a library talking to itself
+                call = self.pending.pop(int(head), None)
+                if call is not None:
+                    call.deliver(body, 0)
+
+    def _exited(self, process: QProcess) -> None:
+        if process is not self.process:
+            return
+        self.process = None
+        process.deleteLater()
+        if time.monotonic() - self._started_at < 5:
+            self._stopped_quickly()
+        else:
+            self._quick_exits = 0
+        pending, self.pending = self.pending, {}
+        for call in pending.values():  # they carry on with a helper of their own
+            call.run_alone()
+
+    def _stopped_quickly(self) -> None:
+        self._quick_exits += 1
+        if self._quick_exits >= 2:
+            self._broken_until = time.monotonic() + self.RETRY_AFTER
+            log.warning("The NewPipe helper keeps stopping; looking songs up one at a time for now")
+
+    def shutdown(self) -> None:
+        process, self.process = self.process, None
+        if process is not None:
+            process.closeWriteChannel()  # it finishes what it has, then quits
+            if not process.waitForFinished(1500):
+                process.kill()
+
+
+_newpipe_service: NewPipeService | None = None
+
+
+def newpipe_service() -> NewPipeService:
+    global _newpipe_service
+    if _newpipe_service is None:
+        _newpipe_service = NewPipeService()
+    return _newpipe_service
+
+
+class NewPipeCall(QObject):
+    """One NewPipe lookup: a command in, one JSON answer out. It goes to the running helper
+    (NewPipeService), or to a helper of its own when that isn't possible."""
+
+    answered = Signal(object, str)  # the answer (a dict), or None and what went wrong
+    use_service = True  # tests turn it off to watch a helper of its own
+
+    def __init__(self, args: list[str], parent: QObject | None = None,
+                 timeout_ms: int = 45_000) -> None:
+        super().__init__(parent)
+        self.args = [str(arg) for arg in args]
+        self.kind = ""  # NewPipe's reason for a failure: "age", "bot", "unavailable" or "other"
+        self.request = 0  # its number with the running helper, if it went there
+        self.process: QProcess | None = None
+        self._finished_once = False
+        self._timer = single_shot(self, self.kill, timeout_ms)
+
+    def start(self) -> None:
+        if self.use_service and newpipe_service().submit(self):
+            self._timer.start()
+            log.debug("NewPipe %s", " ".join(self.args))
+            return
+        self.run_alone()
+
+    def run_alone(self) -> None:
+        """Start a helper just for this lookup."""
+        if self._finished_once:
+            return
+        self.request = 0
+        java, jar = java_command(), newpipe_jar()
+        if java is None or jar is None:
+            QTimer.singleShot(0, lambda: self._answer(None, newpipe_problem()))
+            return
+        process = QProcess(self)
+        process.setProgram(java)
+        # A short-lived program: these make Java start quicker and keep it small.
+        process.setArguments(["-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xshare:auto",
+                              "-jar", str(jar), *self.args])
+        process.finished.connect(lambda code, _status, p=process: self._finished(p, code))
+        process.errorOccurred.connect(lambda error, p=process: self._error(p, error))
+        self.process = process
+        self._timer.start()
+        log.debug("NewPipe %s", " ".join(self.args))
+        process.start()
+
+    def kill(self) -> None:
+        if self.request and not self._finished_once:  # with the running helper: stop waiting
+            newpipe_service().forget(self)
+            self._timer.stop()
+            self._answer(None, "NewPipe took too long.")
+        elif self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.kill()
+
+    def _finished(self, process: QProcess, code: int) -> None:
+        out = bytes(process.readAllStandardOutput()).decode("utf-8", "replace")
+        err = bytes(process.readAllStandardError()).decode("utf-8", "replace")
+        process.deleteLater()
+        answers = [line.strip() for line in out.splitlines() if line.strip().startswith("{")]
+        self.deliver(answers[-1] if answers else "", code, err)
+
+    def deliver(self, text: str, code: int, err: str = "") -> None:
+        """The helper's answer: one JSON object (with "error" when it failed)."""
+        self._timer.stop()
+        try:
+            data = json.loads(text) if text else None
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and "error" not in data and code == 0:
+            self._answer(data, "")
+            return
+        if isinstance(data, dict):
+            self.kind = str(data.get("kind") or "")
+        problem = data.get("error") if isinstance(data, dict) else ""
+        self._answer(None, str(problem or clean_error(err) or "NewPipe couldn't get it."))
+
+    def _error(self, process: QProcess, error) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._timer.stop()
+            self._answer(None, "Java couldn't be started. " + newpipe_problem())
+
+    def _answer(self, data, problem: str) -> None:
+        if not self._finished_once:
+            self._finished_once = True
+            self.answered.emit(data, problem)
+
+
+class PieceDownload(QObject):
+    """Downloads a stream into a file in bounded pieces: YouTube sends a piece of up to about
+    12 MB at full speed, but slows one open-ended request to about 32 KB/s."""
+
+    progressed = Signal(float)   # 0 to 1, when the size is known
+    finished = Signal(bool, str)  # it worked, what went wrong
+
+    PIECE = 8 << 20
+    RETRIES = 3
+
+    def __init__(self, url: str, path: Path, headers: dict | None = None,
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.url, self.path = url, Path(path)
+        self.headers = {str(k): str(v) for k, v in (headers or {}).items()}
+        size = parse_qs(urlparse(url).query).get("clen", [""])[0]
+        self.total: int | None = int(size) if size.isdigit() else None  # YouTube puts it in the address
+        self.received = 0
+        self.failures = 0
+        self.partial = self.path.with_name(self.path.name + ".part")
+        self._file = None
+        self._reply = None
+        self._piece_start = 0
+        self._asked = 0
+        self._network = QNetworkAccessManager(self)
+
+    def start(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._file = open(self.partial, "wb")
+        except OSError as exc:
+            QTimer.singleShot(0, lambda: self.finished.emit(False, str(exc)))
+            return
+        self._next()
+
+    def _next(self) -> None:
+        end = self.received + self.PIECE - 1
+        if self.total is not None:
+            end = min(end, self.total - 1)
+        self._piece_start, self._asked = self.received, end - self.received + 1
+        request = QNetworkRequest(QUrl(self.url))
+        request.setRawHeader(b"Range", f"bytes={self.received}-{end}".encode("ascii"))
+        for name, value in self.headers.items():
+            request.setRawHeader(name.encode("latin-1", "replace"), value.encode("latin-1", "replace"))
+        request.setTransferTimeout(30_000)
+        reply = self._network.get(request)
+        self._reply = reply
+        reply.readyRead.connect(lambda r=reply: self._write(r))
+        reply.finished.connect(lambda r=reply: self._piece_done(r))
+
+    def _write(self, reply) -> None:
+        if reply is not self._reply or self._file is None:
+            return
+        data = bytes(reply.readAll())
+        if data:
+            self._file.write(data)
+            self.received += len(data)
+            if self.total:
+                self.progressed.emit(min(1.0, self.received / self.total))
+
+    def _piece_done(self, reply) -> None:
+        if reply is not self._reply:
+            return
+        self._write(reply)
+        self._reply = None
+        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        failed = reply.error() != QNetworkReply.NetworkError.NoError
+        content_range = bytes(reply.rawHeader(b"Content-Range")).decode("latin-1", "replace")
+        reply.deleteLater()
+        if status == 416 and self.total is None and self.received > 0:
+            self._complete()  # an exact number of pieces long: that was the end
+            return
+        if status == 200 and self._piece_start > 0:
+            self._fail("The server ignored the request for part of the file.")
+            return
+        if failed or status not in (200, 206):
+            self.failures += 1
+            if self.failures > self.RETRIES:
+                self._fail(f"The download kept failing ({status or 'no answer'}).")
+                return
+            self._rewind()
+            QTimer.singleShot(1000 * self.failures, self._next)  # carry on from what arrived
+            return
+        self.failures = 0
+        if self.total is None and "/" in content_range:
+            size = content_range.rsplit("/", 1)[1].strip()
+            self.total = int(size) if size.isdigit() else None
+        got = self.received - self._piece_start
+        if status == 200 or (self.total is not None and self.received >= self.total) or got < self._asked:
+            self._complete()
+        else:
+            self._next()
+
+    def _rewind(self) -> None:
+        """A piece that failed partway: throw away its part, so the next try starts cleanly."""
+        if self._file is not None:
+            self._file.seek(self._piece_start)
+            self._file.truncate()
+        self.received = self._piece_start
+
+    def _complete(self) -> None:
+        try:
+            self._file.close()
+            os.replace(self.partial, self.path)
+        except OSError as exc:
+            self._fail(str(exc))
+            return
+        self._file = None
+        self.finished.emit(True, "")
+
+    def _fail(self, problem: str) -> None:
+        self.cancel()
+        self.finished.emit(False, problem)
+
+    def cancel(self) -> None:
+        reply, self._reply = self._reply, None
+        if reply is not None:
+            reply.abort()
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        with contextlib.suppress(OSError):
+            self.partial.unlink()
+
+
 # ── YouTube account ──────────────────────────────────────────────────────────
 # Age-restricted videos play only for a signed-in YouTube account old enough to see them.
 # Google blocks its sign-in page inside apps like this one, and yt-dlp no longer has a sign-in
@@ -2364,7 +2934,7 @@ def account_label() -> str:
 
 
 def cookie_copies_folder() -> Path:
-    return AUDIO_DIR.parent / "cookies"
+    return CACHE_DIR / "cookies"
 
 
 def account_args(process: QProcess | None = None) -> list[str]:
@@ -2422,9 +2992,7 @@ class AccountCheck(QObject):
         self.browser, self.cookie_file, self.video_id = browser, cookie_file, video_id
         self.dump = ""
         self.private = ""
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._timed_out)
+        self._timer = single_shot(self, self._timed_out)
         self._process: QProcess | None = None
 
     @property
@@ -2568,26 +3136,29 @@ def ffmpeg_hint() -> str:
     return "MP3 needs ffmpeg. " + install_hint("ffmpeg")
 
 
-def audio_sort() -> list[str]:
+def audio_sort(choice: tuple[str, str] | None = None) -> list[str]:
     """yt-dlp's format preference for the chosen codec and quality (no re-encoding)."""
-    parts = {"opus": ["acodec:opus"], "aac": ["acodec:aac"]}.get(AUDIO_CHOICE["format"], [])
-    target = {"medium": "abr:128", "small": "abr:64"}.get(AUDIO_CHOICE["quality"])
+    fmt, quality = choice or (AUDIO_CHOICE["format"], AUDIO_CHOICE["quality"])
+    parts = {"opus": ["acodec:opus"], "aac": ["acodec:aac"]}.get(fmt, [])
+    target = {"medium": "abr:128", "small": "abr:64"}.get(quality)
     if target:
         parts.append(target)
     return ["-S", ",".join(parts)] if parts else []
 
 
-def stream_format_args() -> list[str]:
+def stream_format_args(choice: tuple[str, str] | None = None) -> list[str]:
     """What to stream: the chosen codec and quality (an MP3 choice streams the original)."""
-    return ["-f", AUDIO_FORMAT, *audio_sort()]
+    return ["-f", AUDIO_FORMAT, *audio_sort(choice)]
 
 
-def save_format_args() -> list[str]:
-    """What to save: as streamed, or converted to MP3 when that's chosen and ffmpeg is there."""
-    if AUDIO_CHOICE["format"] == "mp3" and ffmpeg_available():
+def save_format_args(choice: tuple[str, str] | None = None) -> list[str]:
+    """What to save: as streamed, or converted to MP3 when that's chosen and ffmpeg is there.
+    choice is (format, quality) for this song; otherwise the one in Settings."""
+    fmt, quality = choice or (AUDIO_CHOICE["format"], AUDIO_CHOICE["quality"])
+    if fmt == "mp3" and ffmpeg_available():
         return ["-f", AUDIO_FORMAT, "-x", "--audio-format", "mp3",
-                "--audio-quality", MP3_BITRATES[AUDIO_CHOICE["quality"]]]
-    return stream_format_args()
+                "--audio-quality", MP3_BITRATES.get(quality, "0")]
+    return stream_format_args(choice)
 FORBIDDEN = re.compile(r"\b403\b|forbidden", re.IGNORECASE)
 STREAM_URL = re.compile(r"https?://[^\s'\"]*googlevideo\.com[^\s'\"]*")
 GENERIC_LINE = re.compile(
@@ -2700,69 +3271,63 @@ def pick_stream(info: dict) -> dict | None:
     }
 
 
-class ResolveJob(QObject):
-    """Asks yt-dlp where a song's audio stream is, without downloading it."""
+class ResolveJob(YtDlpJob):
+    """Finds where a song's audio stream is (NewPipe or yt-dlp), without downloading it."""
 
-    done = Signal(object)  # the job itself
-    TIMEOUT_MS = 60_000
+    NEEDS = "Playback needs yt-dlp. "
 
     def __init__(self, video_id: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.video_id = video_id
         self.stream: dict | None = None
         self.info: dict = {}
-        self.error = ""
         self.lines: list[str] = []
-        self.cancelled = False
-        self._process: QProcess | None = None
-        self._started = 0.0
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._timed_out)
+        self._newpipe: NewPipeCall | None = None
 
     def start(self) -> None:
-        process = QProcess(self)
-        args = ["-J", "--no-playlist", *stream_format_args(), "--socket-timeout", "15",
-                *account_args(process), watch_url(self.video_id)]
-        process.setProgram(tool("yt-dlp"))
-        process.setArguments(args)
-        process.finished.connect(
-            lambda code, status, p=process: self._finished(p, code, status))
-        process.errorOccurred.connect(lambda error, p=process: self._start_failed(p, error))
-        self._process = process
         self._started = time.monotonic()
-        log.debug("yt-dlp %s", " ".join(args))
-        self._timer.start(self.TIMEOUT_MS)
-        process.start()
+        if newpipe_wanted():
+            call = NewPipeCall(["stream", self.video_id, *newpipe_audio_args()], self)
+            call.answered.connect(self._newpipe_answered)
+            self._newpipe = call
+            call.start()
+            return
+        self._start_ytdlp()
+
+    def _newpipe_answered(self, data, problem: str) -> None:
+        self._newpipe = None
+        if self.cancelled:
+            return
+        url = str((data or {}).get("url") or "")
+        if url.startswith(("https://", "http://")):
+            headers = data.get("http_headers") or {}
+            self.info = video_details(data)
+            self.stream = {"url": url, "headers": {str(k): str(v) for k, v in headers.items()},
+                           "available_at": None, "format": str(data.get("format_id") or "?"),
+                           "codec": str(data.get("acodec") or "unknown codec")}
+            log.info("NewPipe found format %s for %s in %.1f s", self.stream["format"], self.video_id,
+                     time.monotonic() - self._started)
+            self.done.emit(self)
+            return
+        log.info("NewPipe couldn't find %s (%s); asking yt-dlp", self.video_id, problem)
+        self._start_ytdlp()
+
+    def _start_ytdlp(self) -> None:
+        self._run(lambda process: ["-J", "--no-playlist", *stream_format_args(), "--socket-timeout",
+                                   "15", *account_args(process), watch_url(self.video_id)])
 
     def cancel(self) -> None:
-        self.cancelled = True
-        self._timer.stop()
-        process, self._process = self._process, None
-        if process is not None:
-            process.kill()
-            process.waitForFinished(500)
-            process.deleteLater()
+        if self._newpipe is not None:
+            self._newpipe.kill()
+        self._stop()
         self.deleteLater()
 
-    def _finished(self, process: QProcess, code: int, status) -> None:
-        if process is not self._process:
-            return
-        self._process = None
-        self._timer.stop()
-        out = bytes(process.readAllStandardOutput()).decode("utf-8", "replace")
-        err = bytes(process.readAllStandardError()).decode("utf-8", "replace")
-        process.deleteLater()
-        self.lines = [redact(line.strip()) for line in err.splitlines() if line.strip()]
-        for line in self.lines:
-            log.info("yt-dlp: %s", line)
-        ok = status == QProcess.ExitStatus.NormalExit and code == 0
+    def answered(self, ok: bool, out: str, lines: list[str], code: int) -> None:
+        self.lines = lines
         data = None
         if ok:
-            try:
+            with contextlib.suppress(ValueError):
                 data = json.loads(out)
-            except ValueError:
-                data = None
         if isinstance(data, dict):
             self.info = video_details(data)
             self.stream = pick_stream(data)
@@ -2774,27 +3339,6 @@ class ResolveJob(QObject):
         else:
             log.warning("yt-dlp exited with code %s for %s", code, self.video_id)
             self.error = describe_failure(self.lines)
-        self.done.emit(self)
-
-    def _start_failed(self, process: QProcess, error) -> None:
-        if error != QProcess.ProcessError.FailedToStart or process is not self._process:
-            return
-        self._process = None
-        self._timer.stop()
-        process.deleteLater()
-        self.error = "Playback needs yt-dlp. " + install_hint("yt-dlp")
-        self.done.emit(self)
-
-    def _timed_out(self) -> None:
-        process, self._process = self._process, None
-        if process is None:
-            return
-        process.kill()
-        process.waitForFinished(500)
-        process.deleteLater()
-        log.warning("yt-dlp took too long for %s", self.video_id)
-        self.error = "YouTube took too long to answer. Try again in a moment."
-        self.done.emit(self)
 
 
 def mpv_launch_args(socket_path: str, volume: int, muted: bool, loop: bool = False) -> list[str]:
@@ -2806,6 +3350,10 @@ def mpv_launch_args(socket_path: str, volume: int, muted: bool, loop: bool = Fal
         f"--loop-file={'inf' if loop else 'no'}", "--loop-playlist=no", "--shuffle=no",
         "--save-position-on-quit=no", "--resume-playback=no",
         "--gapless-audio=weak", "--prefetch-playlist=yes", "--network-timeout=20",
+        # Videos are drawn into the expanded player's window (--wid): mpv shows no controls
+        # of its own there and leaves the keyboard and mouse to Tapedeck.
+        "--osc=no", "--osd-level=0", "--input-vo-keyboard=no", "--input-cursor=no",
+        "--hwdec=auto-safe",
         f"--audio-client-name={APP_NAME}", "--volume-max=100",
         f"--volume={volume}", f"--mute={'yes' if muted else 'no'}",
         # mpv's optional autoload script would add every saved song to the playlist
@@ -2843,9 +3391,7 @@ class MpvIpc(QObject):
         self._ids = itertools.count(1)
         self._tries = 0
         self._output: deque[str] = deque(maxlen=40)
-        self._retry = QTimer(self)
-        self._retry.setSingleShot(True)
-        self._retry.timeout.connect(self._connect)
+        self._retry = single_shot(self, self._connect)
 
     @property
     def running(self) -> bool:
@@ -3085,19 +3631,13 @@ class SongEngine(QObject):
         self._pending_stream: dict | None = None
         self._lines: deque[str] = deque(maxlen=60)
         self._last_report: tuple[float, float] | None = None
-        self._wait = QTimer(self)
-        self._wait.setSingleShot(True)
-        self._wait.timeout.connect(self._load_pending_stream)
-        self._next_timer = QTimer(self)
-        self._next_timer.setSingleShot(True)
-        self._next_timer.timeout.connect(self._sync_next)
-        self._watchdog = QTimer(self)
-        self._watchdog.setSingleShot(True)
-        self._watchdog.timeout.connect(self._timed_out)
-        self._persist = QTimer(self)
-        self._persist.setSingleShot(True)
-        self._persist.setInterval(600)
-        self._persist.timeout.connect(self._save_volume)
+        self._video_wanted: tuple[str, str, int] | None = None  # (video id, file, window)
+        self._video_shown: tuple[str, str, int] | None = None
+        self._video_window = 0
+        self._wait = single_shot(self, self._load_pending_stream)
+        self._next_timer = single_shot(self, self._sync_next)
+        self._watchdog = single_shot(self, self._timed_out)
+        self._persist = single_shot(self, self._save_volume, 600)
 
     @property
     def slow_start(self) -> bool:
@@ -3344,6 +3884,35 @@ class SongEngine(QObject):
         self._watchdog.stop()
         self.phaseChanged.emit(self.song.id, "playing")
         self._sync_next()
+        self._apply_video()
+
+    # Videos: mpv adds the saved video file as the playing song's video track, so the sound,
+    # the queue and seeking carry on exactly as they are, and picture and sound share one clock.
+    def show_video(self, video_id: str, path, window: int) -> None:
+        """Show this song's saved video in that window (when that song is the one playing)."""
+        self._video_wanted = (video_id, str(path), int(window))
+        self._apply_video()
+
+    def hide_video(self) -> None:
+        self._video_wanted = None
+        if self._video_shown is not None:
+            self._video_shown = None
+            self.mpv.command("video-remove")
+
+    def _apply_video(self) -> None:
+        wanted = getattr(self, "_video_wanted", None)
+        if wanted is None or self.song is None or self._stage != "playing":
+            return
+        if wanted[0] != self.song.video_id or wanted == self._video_shown:
+            return
+        _video_id, path, window = wanted
+        if self._video_shown is not None:
+            self.mpv.command("video-remove")
+        if window != self._video_window:  # a new window (the player was rebuilt)
+            self.mpv.set_property("wid", window)
+            self._video_window = window
+        self.mpv.command("video-add", path, "select")
+        self._video_shown = wanted
 
     def _advance(self, entry: int) -> None:
         song = self.next_song
@@ -3352,6 +3921,7 @@ class SongEngine(QObject):
         if self._cur_entry is not None:
             self._dead.add(self._cur_entry)
         self.song, self.source, self.source_kind = song, self.next_source, self._next_kind
+        self._video_shown = None  # the video track belonged to the song that just ended
         self._cur_entry, self._next_entry = entry, None
         self.next_song = None
         self.next_source = self._next_kind = ""
@@ -3642,6 +4212,12 @@ class Player(QObject):
     @property
     def paused(self) -> bool:
         return self.engine.paused
+
+    def show_video(self, video_id: str, path, window: int) -> None:
+        self.engine.show_video(video_id, path, window)
+
+    def hide_video(self) -> None:
+        self.engine.hide_video()
 
     @property
     def volume(self) -> int:
@@ -4276,6 +4852,11 @@ def draw_glyph(painter: QPainter, kind: str, center: QPointF, color: QColor,
             head.lineTo(0.0, -6.1)
             head.lineTo(3.1, -3.0)
             painter.drawPath(head)
+        elif kind in ("expand", "collapse"):
+            painter.setPen(QPen(color, 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin))
+            tip_y, wing_y = (-3.5, 3.0) if kind == "expand" else (3.5, -3.0)
+            painter.drawPolyline([QPointF(-6.0, wing_y), QPointF(0.0, tip_y), QPointF(6.0, wing_y)])
         elif kind == "download":
             painter.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                                 Qt.PenJoinStyle.RoundJoin))
@@ -4635,13 +5216,32 @@ class Thumb(QWidget):
 
 
 class ClickLabel(QLabel):
-    """Plain-text label that reports double-clicks."""
+    """Plain-text label that reports double-clicks, and single clicks once clickable is set
+    (a label has to take the press to see the release, so only the ones that ask do)."""
 
     doubleClicked = Signal()
+    clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setTextFormat(Qt.TextFormat.PlainText)
+        self.clickable = False
+        self._pressed = False
+
+    def mousePressEvent(self, event) -> None:
+        if self.clickable and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = False
+            if self.rect().contains(event.position().toPoint()):
+                self.clicked.emit()
+        else:
+            super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -4715,10 +5315,6 @@ class EditableText(QWidget):
 
     def set_text(self, text: str) -> None:
         self.label.set_full_text(text)
-
-    @property
-    def editing(self) -> bool:
-        return self.editor is not None and not self.editor.isHidden()
 
     def begin(self) -> None:
         if self.editor is None:
@@ -4889,9 +5485,7 @@ class Toast(QLabel):
         self._hiding = False
         self.lift = 34  # distance above the bottom of its area
         self.area: QRect | None = None  # where to center it (defaults to the whole window)
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._fade_out)
+        self._timer = single_shot(self, self._fade_out)
         self.hide()
 
     def show_message(self, text: str, ms: int = 2600) -> None:
@@ -4971,7 +5565,9 @@ class SongRow(QFrame):
         self.title_label = ElidedLabel(self)
         self.title_label.setObjectName("SongTitle")
         self.title_label.setFont(title_font)
-        self.title_label.doubleClicked.connect(self._edit_title)
+        self.title_label.clickable = True  # clicking the name plays it, like the play button
+        self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title_label.clicked.connect(self._toggle_play)
 
         self.title_edit: InlineEditor | None = None
 
@@ -5093,6 +5689,7 @@ class SongRow(QFrame):
 
     def _context_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
+        rename = menu.addAction("Rename…")
         add = menu.addAction("Add to categories…")
         add_link_actions(menu, self.ctx, self.video_id)
         cache = self.ctx.cache
@@ -5107,7 +5704,9 @@ class SongRow(QFrame):
         window = self.ctx.window
         if chosen is None or window is None:
             return
-        if chosen == add:
+        if chosen == rename:
+            self._edit_title()
+        elif chosen == add:
             window.open_song_categories(self.song_id)
         elif save is not None and chosen == save:
             window.save_songs([self.video_id], "the song")
@@ -5752,10 +6351,72 @@ PLAYLIST_LINK_ERROR = ("That's a playlist link. Use Import Playlist in the + men
                        "of its songs.")
 
 
+def choice_box(options, current: str) -> QComboBox:
+    """A dropdown of (key, label) options, showing current."""
+    box = QComboBox()
+    box.setObjectName("Choice")
+    box.setFont(make_font(13))
+    for key, name in options:
+        box.addItem(name, key)
+    box.setCurrentIndex(max(0, box.findData(current)))
+    return box
+
+
+def box_choice(box: QComboBox, options, fallback: str) -> str:
+    data = box.currentData()
+    return data if isinstance(data, str) and data in dict(options) else fallback
+
+
+class DownloadOptions(QWidget):
+    """Download audio and download video, each with its settings below it. They start from
+    the defaults in Settings."""
+
+    def __init__(self, settings: Settings, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(z(6))
+        self.audio_check = CheckRow("", "Download audio", "Saved now, and kept even with automatic saving off")
+        self.audio_check.setChecked(bool(settings.get("add_audio", True)))
+        self.audio_format = choice_box(AUDIO_FORMATS, AUDIO_CHOICE["format"])
+        self.audio_quality = choice_box(AUDIO_QUALITIES, AUDIO_CHOICE["quality"])
+        self.video_check = CheckRow("", "Download video", "For the expanded player")
+        self.video_check.setChecked(bool(settings.get("add_video", False)))
+        self.video_quality = choice_box(VIDEO_QUALITIES, settings.get("video_quality", "720") or "720")
+        self.video_format = choice_box(VIDEO_FORMATS, settings.get("video_format", "mp4") or "mp4")
+        for check, boxes in ((self.audio_check, (self.audio_format, self.audio_quality)),
+                             (self.video_check, (self.video_quality, self.video_format))):
+            layout.addWidget(check)
+            row = QHBoxLayout()
+            row.setContentsMargins(z(34), 0, 0, z(6))  # under the box's text
+            row.setSpacing(z(8))
+            for box in boxes:
+                row.addWidget(box, 1)
+            layout.addLayout(row)
+            check.toggled.connect(lambda on, boxes=boxes: [box.setEnabled(on) for box in boxes])
+            for box in boxes:
+                box.setEnabled(check.isChecked())
+        if not ffmpeg_available():
+            note = plain_label("Without ffmpeg, videos come at 360p at most. " + ffmpeg_hint().split(". ", 1)[-1],
+                               "FieldHint", make_font(12))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+
+    def values(self) -> dict:
+        return {
+            "audio": self.audio_check.isChecked(),
+            "audio_choice": (box_choice(self.audio_format, AUDIO_FORMATS, "auto"),
+                             box_choice(self.audio_quality, AUDIO_QUALITIES, "best")),
+            "video": self.video_check.isChecked(),
+            "video_quality": box_choice(self.video_quality, VIDEO_QUALITIES, "720"),
+            "video_format": box_choice(self.video_format, VIDEO_FORMATS, "mp4"),
+        }
+
+
 class SongSheet(Sheet):
     """Step 1: title and link. Step 2: which categories get the song."""
 
-    submitted = Signal(str, str, list)  # video id, custom title, category ids
+    submitted = Signal(str, str, list, object)  # video id, custom title, category ids, downloads
 
     def __init__(self, ctx: Ctx, preselect: str = "") -> None:
         super().__init__("Add song", "1 of 2")
@@ -5795,6 +6456,8 @@ class SongSheet(Sheet):
         self.picker.changed.connect(self._validate)
         self.checks = self.picker.checks
         second.addWidget(self.picker)
+        self.downloads = DownloadOptions(ctx.settings)
+        second.addWidget(self.downloads)
 
         self.body.addWidget(self.step1)
         self.body.addWidget(self.step2)
@@ -5882,8 +6545,9 @@ class SongSheet(Sheet):
         if self._step == 1:
             self._show_step(2)
         else:
-            chosen = [check.category_id for check in self.checks if check.isChecked()]
-            self.submitted.emit(self.video_id, self.title_input.text().strip(), chosen)
+            ticked = [check.category_id for check in self.checks if check.isChecked()]
+            self.submitted.emit(self.video_id, self.title_input.text().strip(), ticked,
+                                self.downloads.values())
 
     def on_secondary(self) -> None:
         if self._step == 2:
@@ -6386,11 +7050,26 @@ ACCOUNT_HINT = ("Age-restricted songs play only for a signed-in YouTube account.
 class SettingsSheet(Sheet):
     """Accent color, saving songs, the YouTube account, and where songs are kept."""
 
-    submitted = Signal(object)  # {"accent", "saving", "browser", "cookie_file", "format", "quality"}
+    submitted = Signal(object)  # see on_primary for what's in it
 
     def __init__(self, ctx: Ctx) -> None:
         super().__init__("Settings", primary="Save")
         self.ctx = ctx
+        # Everything below goes in a scrolling column, so Settings fits any screen.
+        outer_body = self.body
+        content = QWidget()
+        content.setObjectName("SheetContent")
+        self.body = QVBoxLayout(content)
+        self.body.setContentsMargins(0, 0, z(8), 0)
+        self.body.setSpacing(z(14))
+        inner = z(460) - 2 * z(26) - z(8)
+
+        self.body.addWidget(plain_label("Appearance", "FieldLabel", make_font(13, QFont.Weight.Medium)))
+        self.theme_choice = choice_box(THEME_MODES, THEME["mode"])
+        self.body.addWidget(self.theme_choice)
+        self.theme_hint = wrapped_label("", "FieldHint", make_font(12), inner, lines=2)
+        self.body.addWidget(self.theme_hint)
+        self.theme_choice.currentIndexChanged.connect(self._theme_changed)
         box = QWidget()
         column = QVBoxLayout(box)
         column.setContentsMargins(0, 0, 0, 0)
@@ -6418,6 +7097,7 @@ class SettingsSheet(Sheet):
         self.accent_hint.setWordWrap(True)
         column.addWidget(self.accent_hint)
         self.body.addWidget(box)
+        self.accent_box = box
 
         saved, total = saved_counts(ctx)
         self.save_check = CheckRow("", "Save songs for instant play",
@@ -6425,18 +7105,28 @@ class SettingsSheet(Sheet):
                                    f"{size_text(ctx.cache.size_bytes())}")
         self.save_check.setChecked(ctx.cache.enabled)
         self.body.addWidget(self.save_check)
-        inner = z(460) - 2 * z(26)
+        self.folder = ctx.cache.folder
         folder = QHBoxLayout()
-        folder.setSpacing(z(10))
-        folder.addWidget(wrapped_label(f"Saved songs are kept in {pretty_path(AUDIO_DIR)}",
-                                       "FieldHint", make_font(12), inner - z(130)), 1)
-        open_button = QPushButton("Open folder")
-        open_button.setObjectName("Ghost")
-        open_button.setFont(make_font(12, QFont.Weight.Medium))
-        open_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        open_button.clicked.connect(lambda: open_folder(AUDIO_DIR))
-        folder.addWidget(open_button, 0, Qt.AlignmentFlag.AlignTop)
+        folder.setSpacing(z(8))
+        self.folder_label = wrapped_label(f"Saved songs are kept in {pretty_path(self.folder)}",
+                                          "FieldHint", make_font(12), inner - z(190), lines=2)
+        folder.addWidget(self.folder_label, 1)
+        for text, action in (("Change", self._choose_folder), ("Open", lambda: open_folder(self.folder))):
+            button = QPushButton(text)
+            button.setObjectName("Ghost")
+            button.setFont(make_font(12, QFont.Weight.Medium))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(action)
+            folder.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
         self.body.addLayout(folder)
+
+        self.body.addWidget(plain_label("Downloader", "FieldLabel", make_font(13, QFont.Weight.Medium)))
+        self.downloader_choice = choice_box(DOWNLOADERS, DOWNLOADER["name"])
+        self.body.addWidget(self.downloader_choice)
+        self.downloader_hint = wrapped_label("", "FieldHint", make_font(12), inner, lines=3)
+        self.body.addWidget(self.downloader_hint)
+        self.downloader_choice.currentIndexChanged.connect(self._downloader_changed)
+        self._downloader_changed()
 
         self.body.addWidget(plain_label("Audio", "FieldLabel", make_font(13, QFont.Weight.Medium)))
         audio = QHBoxLayout()
@@ -6455,6 +7145,27 @@ class SettingsSheet(Sheet):
         self.audio_hint = wrapped_label("", "FieldHint", make_font(12), inner, lines=2)
         self.body.addWidget(self.audio_hint)
         self._audio_changed()
+
+        self.body.addWidget(plain_label("When adding a song", "FieldLabel",
+                                        make_font(13, QFont.Weight.Medium)))
+        self.add_audio = CheckRow("", "Download audio", "Ticked to start with in Add song")
+        self.add_audio.setChecked(bool(ctx.settings.get("add_audio", True)))
+        self.add_video = CheckRow("", "Download video", "Ticked to start with in Add song")
+        self.add_video.setChecked(bool(ctx.settings.get("add_video", False)))
+        self.body.addWidget(self.add_audio)
+        self.body.addWidget(self.add_video)
+        video = QHBoxLayout()
+        video.setSpacing(z(8))
+        self.video_quality = choice_box(VIDEO_QUALITIES, ctx.settings.get("video_quality", "720") or "720")
+        self.video_format = choice_box(VIDEO_FORMATS, ctx.settings.get("video_format", "mp4") or "mp4")
+        video.addWidget(self.video_quality, 1)
+        video.addWidget(self.video_format, 1)
+        self.body.addLayout(video)
+        self.body.addWidget(wrapped_label(
+            "Videos are for the expanded player (the arrow in the bottom bar). They need "
+            "ffmpeg above 360p." if not ffmpeg_available() else
+            "Videos are for the expanded player (the arrow in the bottom bar).",
+            "FieldHint", make_font(12), inner, lines=2))
 
         self.body.addWidget(plain_label("YouTube account", "FieldLabel",
                                         make_font(13, QFont.Weight.Medium)))
@@ -6490,11 +7201,62 @@ class SettingsSheet(Sheet):
                            "Ctrl+plus and minus; Ctrl+0 resets it.", "FieldHint", make_font(12))
         zoom.setWordWrap(True)
         self.body.addWidget(zoom)
+        self.body.addStretch(1)
         self.hex_input.textChanged.connect(self._hex_changed)
         self._hex_changed(self.hex_input.text())
+        self._theme_changed()
+
+        scroll = QScrollArea()
+        scroll.setObjectName("SheetScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        screen = QApplication.primaryScreen()
+        tallest = screen.availableGeometry().height() * 0.62 if screen is not None else z(560)
+        wanted = content.sizeHint().height()
+        if isinstance(tallest, (int, float)) and isinstance(wanted, int):
+            scroll.setMaximumHeight(int(tallest))
+            scroll.setMinimumHeight(min(int(tallest), wanted))
+        outer_body.addWidget(scroll)
+        self.body = outer_body
 
     def focus_target(self) -> QWidget:
         return self.hex_input
+
+    @property
+    def theme(self) -> str:
+        return box_choice(self.theme_choice, THEME_MODES, "dark")
+
+    @property
+    def downloader(self) -> str:
+        return box_choice(self.downloader_choice, DOWNLOADERS, "ytdlp")
+
+    def _downloader_changed(self, *_args) -> None:
+        problem = newpipe_problem() if self.downloader == "newpipe" else ""
+        if problem:
+            text = problem + " Until then, yt-dlp does the work."
+        elif self.downloader == "newpipe":
+            text = ("NewPipe finds songs quicker and needs no JavaScript runtime. It can't sign in, "
+                    "so anything it can't get (age-restricted songs, say) comes through yt-dlp.")
+        else:
+            text = "yt-dlp: the most complete, and it can sign in for age-restricted songs."
+        self.downloader_hint.setText(text)
+        set_flag(self.downloader_hint, "error", bool(problem))
+
+    def _theme_changed(self, *_args) -> None:
+        system = self.theme == "system"
+        self.accent_box.setEnabled(not system)  # the system's accent is used instead
+        self.theme_hint.setText(
+            "Tapedeck uses your system's colors (light or dark) and accent. On GNOME, Qt follows "
+            "GTK's colors when QT_QPA_PLATFORMTHEME=gtk3 is set." if system else
+            "Black, with the accent color below.")
+
+    def _choose_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Where should songs be saved?", str(self.folder))
+        if path:
+            self.folder = Path(path)
+            self.folder_label.setText(f"Saved songs will move to {pretty_path(self.folder)} when you save")
 
     @property
     def color(self) -> str | None:
@@ -6601,7 +7363,13 @@ class SettingsSheet(Sheet):
             fmt, quality = self.audio
             self.submitted.emit({"accent": color, "saving": self.save_check.isChecked(),
                                  "browser": browser, "cookie_file": cookie_file,
-                                 "format": fmt, "quality": quality})
+                                 "format": fmt, "quality": quality, "theme": self.theme,
+                                 "downloader": self.downloader,
+                                 "folder": self.folder,
+                                 "add_audio": self.add_audio.isChecked(),
+                                 "add_video": self.add_video.isChecked(),
+                                 "video_quality": box_choice(self.video_quality, VIDEO_QUALITIES, "720"),
+                                 "video_format": box_choice(self.video_format, VIDEO_FORMATS, "mp4")})
 
 
 SONG_CATEGORIES_HINT = ("The song is in the ticked categories. Tick others to add it to their "
@@ -7318,10 +8086,192 @@ class SideBar(QFrame):
             window.confirm_delete_category(tab.key)
 
 
+class BigArt(QWidget):
+    """A song's artwork, large: YouTube's HD thumbnail when there is one, else the usual one."""
+
+    def __init__(self, ctx: Ctx, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.video_id = ""
+        self.pixmap: QPixmap | None = None
+        self._network = QNetworkAccessManager(self)
+        self.setMinimumSize(z(320), z(180))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def show_song(self, video_id: str) -> None:
+        if video_id == self.video_id:
+            return
+        self.video_id = video_id
+        small = self.ctx.thumbs.get(video_id) if video_id else None
+        self.pixmap = small if small is not None and not small.isNull() else None
+        self.update()
+        if video_id:
+            self._fetch(video_id, "maxresdefault")
+
+    def _fetch(self, video_id: str, name: str) -> None:
+        request = QNetworkRequest(QUrl(f"https://i.ytimg.com/vi/{video_id}/{name}.jpg"))
+        request.setTransferTimeout(15_000)
+        reply = self._network.get(request)
+        reply.finished.connect(lambda r=reply, v=video_id, n=name: self._fetched(r, v, n))
+
+    def _fetched(self, reply, video_id: str, name: str) -> None:
+        data = bytes(reply.readAll()) if reply.error() == QNetworkReply.NetworkError.NoError else b""
+        reply.deleteLater()
+        if video_id != self.video_id:
+            return
+        pixmap = QPixmap()
+        if data and pixmap.loadFromData(data) and pixmap.width() > 200:
+            self.pixmap = pixmap
+            self.update()
+        elif name == "maxresdefault":  # not every video has an HD one
+            self._fetch(video_id, "hqdefault")
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        area = QRectF(self.rect())
+        width = min(area.width(), area.height() * 16 / 9)  # 16:9, as large as fits
+        target = QRectF(area.center().x() - width / 2, area.center().y() - width * 9 / 32, width, width * 9 / 16)
+        path = QPainterPath()
+        path.addRoundedRect(target, zf(16), zf(16))
+        painter.setClipPath(path)
+        painter.fillRect(target, QColor(HOVER))
+        if self.pixmap is not None and not self.pixmap.isNull():
+            scaled = self.pixmap.scaled(target.size().toSize(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                        Qt.TransformationMode.SmoothTransformation)
+            painter.drawPixmap(int(target.center().x() - scaled.width() / 2),
+                               int(target.center().y() - scaled.height() / 2), scaled)
+
+
+class VideoSurface(QWidget):
+    """A native window that mpv draws the video into (--wid; X11 and Windows)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)  # mpv paints it, not Qt
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def window_id(self) -> int:
+        try:
+            return int(self.winId())
+        except (TypeError, ValueError):
+            return 0
+
+    def paintEvent(self, _event) -> None:
+        QPainter(self).fillRect(self.rect(), QColor("#000000"))  # until mpv's first frame
+
+
+class NowPlayingView(QWidget):
+    """The bottom bar, expanded: the song's video when it's saved; otherwise its artwork with
+    a way to download the video. It stays open through the songs that follow."""
+
+    def __init__(self, ctx: Ctx, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("NowPlaying")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.ctx = ctx
+        self.active = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(z(40), z(28), z(40), z(20))
+        layout.setSpacing(z(14))
+        self.stage = QStackedWidget()
+        self.video = VideoSurface()
+        self.stage.addWidget(self.video)
+        self.art = BigArt(ctx)
+        self.stage.addWidget(self.art)
+        layout.addWidget(self.stage, 1)
+
+        self.title = plain_label("", "PageTitle", make_font(26, QFont.Weight.DemiBold, tracking=-0.5))
+        self.subtitle = plain_label("", "PageMeta", make_font(14))
+        layout.addWidget(self.title, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.subtitle, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.offer = QWidget()
+        offer = QHBoxLayout(self.offer)
+        offer.setContentsMargins(0, z(4), 0, 0)
+        offer.setSpacing(z(8))
+        offer.addStretch(1)
+        self.download_button = QPushButton("Download the video")
+        self.download_button.setObjectName("Primary")
+        self.download_button.setFont(make_font(13, QFont.Weight.DemiBold))
+        self.download_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.download_button.clicked.connect(self._download)
+        self.quality = choice_box(VIDEO_QUALITIES, ctx.settings.get("video_quality", "720") or "720")
+        self.format = choice_box(VIDEO_FORMATS, ctx.settings.get("video_format", "mp4") or "mp4")
+        offer.addWidget(self.download_button)
+        offer.addWidget(self.quality)
+        offer.addWidget(self.format)
+        offer.addStretch(1)
+        layout.addWidget(self.offer)
+        self.status = plain_label("", "FieldHint", make_font(12))
+        self.status.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        ctx.videos.changed.connect(self._video_changed)
+
+    @property
+    def song(self) -> Song | None:
+        player = self.ctx.player
+        return player.current_song if player.queue is not None else None
+
+    def set_active(self, active: bool) -> None:
+        """Shown or hidden; the video only plays while it's shown."""
+        self.active = active
+        if not active:
+            self.ctx.player.hide_video()
+        if active:
+            self.refresh()
+
+    def refresh(self) -> None:
+        song = self.song
+        if song is None:
+            self.title.setText("Nothing is playing")
+            self.subtitle.setText("Play a song, and it shows here.")
+            self.art.show_song("")
+            self.stage.setCurrentWidget(self.art)
+            self.offer.hide()
+            self.status.setText("")
+            self.ctx.player.hide_video()
+            return
+        self.title.setText(song.display_title or "Untitled video")
+        self.subtitle.setText(song.channel)
+        videos = self.ctx.videos
+        path = videos.path_for(song.video_id)
+        if path is not None and self.active:
+            self.stage.setCurrentWidget(self.video)
+            self.ctx.player.show_video(song.video_id, path, self.video.window_id())
+            self.offer.hide()
+            self.status.setText("")
+            return
+        self.ctx.player.hide_video()
+        self.art.show_song(song.video_id)
+        self.stage.setCurrentWidget(self.art)
+        busy = song.video_id in videos.jobs
+        self.offer.setVisible(not busy and path is None)
+        if busy:
+            self.status.setText(f"Downloading the video… {round(videos.progress.get(song.video_id, 0) * 100)}%")
+        else:
+            self.status.setText(videos.errors.get(song.video_id, ""))
+
+    def _download(self) -> None:
+        song = self.song
+        if song is not None:
+            self.ctx.videos.download(song.video_id, box_choice(self.quality, VIDEO_QUALITIES, "720"),
+                                     box_choice(self.format, VIDEO_FORMATS, "mp4"))
+
+    def _video_changed(self, video_id: str) -> None:
+        song = self.song
+        if self.active and song is not None and song.video_id == video_id:
+            self.refresh()
+
+
 class TransportBar(QFrame):
     """Docked along the bottom: the song, transport controls, the locator and volume."""
 
     revealRequested = Signal()
+    expandRequested = Signal()  # the arrow: open or close the full player
     SLOW_AFTER = 0.35  # only say "Starting…" if starting takes longer than this
 
     def __init__(self, ctx: Ctx, parent: QWidget | None = None) -> None:
@@ -7411,8 +8361,13 @@ class TransportBar(QFrame):
         volume_row.addStretch(1)
         self.mute_button = GlyphButton("volume-high", size=34, radius=17, variant="bare")
         self.volume = VolumeSlider()
+        self.expand_button = GlyphButton("expand", size=34, radius=17, variant="bare")
+        self.expand_button.setToolTip("Expand the player")
+        self.expand_button.clicked.connect(self.expandRequested.emit)
         volume_row.addWidget(self.mute_button)
         volume_row.addWidget(self.volume)
+        volume_row.addWidget(self.expand_button)
+        right.setFixedWidth(z(210))
         row.addWidget(right)
 
         self.seek.seekRequested.connect(player.seek)
@@ -7421,12 +8376,14 @@ class TransportBar(QFrame):
         self.volume.valueChanged.connect(self._volume_changed)
         player.position.connect(self.show_position)
         player.state.connect(self.state_changed)
-        self._slow_timer = QTimer(self)
-        self._slow_timer.setSingleShot(True)
-        self._slow_timer.timeout.connect(self.refresh)
+        self._slow_timer = single_shot(self, self.refresh)
         self.refresh()
         self.state_changed()
         self.show_position(*player.timing())
+
+    def set_expanded(self, expanded: bool) -> None:
+        self.expand_button.set_kind("collapse" if expanded else "expand")
+        self.expand_button.setToolTip("Lower the player" if expanded else "Expand the player")
 
     def refresh(self) -> None:
         player = self.ctx.player
@@ -7545,6 +8502,7 @@ class TransportBar(QFrame):
 
 class Root(QWidget):
     resized = Signal()
+    paletteChanged = Signal()  # the system's colors changed (light/dark, or a new scheme)
     zoomed = Signal(int)  # Ctrl+scroll anywhere that isn't a scroll area (notches)
 
     def __init__(self) -> None:
@@ -7557,6 +8515,11 @@ class Root(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.resized.emit()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ApplicationPaletteChange:
+            self.paletteChanged.emit()
 
     def wheelEvent(self, event) -> None:
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -7588,6 +8551,15 @@ class MainWindow(QMainWindow):
         self._status_timer.setSingleShot(True)
         self._status_timer.setInterval(250)
         self._status_timer.timeout.connect(self._refresh_saved_status)
+        self.expanded = False  # the full player: kept through songs and rebuilds, not restarts
+        self._close_after_move = False
+        self._save_warned = -1e9
+        ctx.library.saveFailed.connect(self._save_failed)
+        self._theme_timer = QTimer(self)  # the system's colors changed: follow them, once
+        self._theme_timer.setSingleShot(True)
+        self._theme_timer.setInterval(400)
+        self._theme_timer.timeout.connect(self._follow_system_theme)
+        ctx.cache.moved.connect(self._songs_moved)
         self._meta_timer = QTimer(self)  # song details arrive in bursts; total once per burst
         self._meta_timer.setSingleShot(True)
         self._meta_timer.setInterval(200)
@@ -7618,7 +8590,7 @@ class MainWindow(QMainWindow):
                              ("F11", self._toggle_fullscreen),
                              ("Ctrl++", lambda: self.zoom_by(1)), ("Ctrl+=", lambda: self.zoom_by(1)),
                              ("Ctrl+-", lambda: self.zoom_by(-1)), ("Ctrl+0", self.reset_zoom),
-                             ("Ctrl+,", self.open_settings)):
+                             ("Ctrl+,", self.open_settings), ("Escape", self._escape)):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.activated.connect(action)
 
@@ -7642,9 +8614,15 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.setObjectName("Stack")
         body.addWidget(self.stack, 1)
-        outer.addLayout(body, 1)
+        self.body_area = QWidget()  # the sidebar and pages, hidden while the player is expanded
+        self.body_area.setLayout(body)
+        outer.addWidget(self.body_area, 1)
+        self.now_view = NowPlayingView(ctx)
+        self.now_view.hide()
+        outer.addWidget(self.now_view, 1)
         self.transport = TransportBar(ctx)
         self.transport.revealRequested.connect(self.reveal_playing)
+        self.transport.expandRequested.connect(self.toggle_expanded)
         outer.addWidget(self.transport)
 
         # All categories: a heading and the two-column grid
@@ -7687,6 +8665,27 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.root)  # the previous widgets, if any, are deleted
         self.rebuild()
         self.watch_wheel(self.root)
+        self.root.paletteChanged.connect(self.system_theme_changed)
+        self._apply_expanded()  # a rebuild (zoom, theme) keeps it expanded
+
+    def _escape(self) -> None:
+        """Esc closes an open prompt; otherwise it lowers the expanded player."""
+        if self._overlay is not None:
+            self._overlay.dismiss()
+        elif self.expanded:
+            self.toggle_expanded()
+
+    def toggle_expanded(self) -> None:
+        self.expanded = not self.expanded
+        self._apply_expanded()
+
+    def _apply_expanded(self) -> None:
+        expanded = self.expanded
+        self.body_area.setVisible(not expanded)
+        self.now_view.setVisible(expanded)
+        self.fab.setVisible(not expanded)
+        self.transport.set_expanded(expanded)
+        self.now_view.set_active(expanded)
 
     def watch_wheel(self, widget: QWidget) -> None:
         """Ctrl+scroll over a scroll area zooms instead of scrolling it."""
@@ -7862,6 +8861,8 @@ class MainWindow(QMainWindow):
             view.player_changed()
         self.transport.refresh()
         self.sidebar.player_changed()
+        if self.expanded:  # the next song's video or artwork, without lowering the player
+            self.now_view.refresh()
 
     def reveal_playing(self) -> None:
         """Clicking the song in the transport bar opens its category's page at that song."""
@@ -7987,7 +8988,7 @@ class MainWindow(QMainWindow):
         sheet = SongSheet(self.ctx, preselect=self.current_page)
         overlay = self._open_sheet(sheet)
 
-        def create(video_id: str, title: str, category_ids: list) -> None:
+        def create(video_id: str, title: str, category_ids: list, downloads: dict) -> None:
             fetcher = self.ctx.fetcher
             info = fetcher.info.get(video_id) or {}
             self.ctx.library.add_song(
@@ -7995,7 +8996,11 @@ class MainWindow(QMainWindow):
                 yt_title=info.get("title") or "", channel=info.get("channel") or "",
                 duration=info.get("duration"))
             overlay.dismiss()
-            self.ctx.cache.want(video_id, Priority.NOW)
+            if downloads.get("audio"):  # saved now in the chosen format, and kept
+                self.ctx.cache.pin([video_id], downloads.get("audio_choice"))
+            if downloads.get("video"):
+                self.ctx.videos.download(video_id, downloads.get("video_quality", "720"),
+                                         downloads.get("video_format", "mp4"))
             if not fetcher.is_pending(video_id):
                 fetcher.request(video_id)  # no-op when the details are already complete
 
@@ -8007,6 +9012,20 @@ class MainWindow(QMainWindow):
 
         def save(choice: dict) -> None:
             overlay.dismiss()
+            settings = self.ctx.settings
+            for key in ("add_audio", "add_video", "video_quality", "video_format"):
+                if key in choice:
+                    settings.set(key, choice[key])
+            if choice.get("downloader", DOWNLOADER["name"]) != DOWNLOADER["name"]:
+                set_downloader(choice["downloader"])
+                settings.set("downloader", DOWNLOADER["name"])
+                log.info("Downloader: %s", DOWNLOADER["name"])
+            folder = choice.get("folder")
+            if folder is not None and Path(folder) != self.ctx.cache.folder:
+                self.move_songs(Path(folder))
+            if choice.get("theme", THEME["mode"]) != THEME["mode"]:
+                later(0, lambda: self.apply_theme(choice["theme"]))
+                choice = {**choice, "accent": ACCENT}  # the theme rebuild sets the accent too
             color, saving = choice["accent"], choice["saving"]
             browser, cookie_file = choice["browser"], choice["cookie_file"]
             if (choice["format"], choice["quality"]) != (AUDIO_CHOICE["format"], AUDIO_CHOICE["quality"]):
@@ -8071,9 +9090,42 @@ class MainWindow(QMainWindow):
                 self.ctx.fetcher.request(song.video_id)
         return f"Signed in with {account_label()}. Age-restricted songs will try again."
 
+    def apply_theme(self, mode: str) -> None:
+        self.ctx.settings.set("theme", mode)
+        set_theme(mode, self.ctx.settings.get("accent", DEFAULT_ACCENT))
+        self._rebuild_ui()
+        log.info("Theme: %s", THEME["mode"])
+
+    def system_theme_changed(self) -> None:
+        """The system switched light/dark or its colors: follow along (in system mode)."""
+        if THEME["mode"] == "system":
+            self._theme_timer.start()
+
+    def _follow_system_theme(self) -> None:
+        before = (BLACK, WHITE, ACCENT)
+        set_theme("system", self.ctx.settings.get("accent", DEFAULT_ACCENT))
+        if (BLACK, WHITE, ACCENT) != before:  # only real changes rebuild, so this can't loop
+            self._rebuild_ui()
+
+    def move_songs(self, folder: Path) -> None:
+        self.notify(f"Moving saved songs to {pretty_path(folder)}…")
+        self.ctx.videos.pause()
+        self.ctx.cache.move_to(folder)
+
+    def _songs_moved(self, ok: bool, message: str) -> None:
+        self.ctx.videos.set_folder(self.ctx.cache.folder / "videos")
+        self.ctx.videos.resume()
+        self.notify(message)
+        if self._close_after_move:
+            QTimer.singleShot(0, self.close)
+            return
+        if self.ctx.cache.enabled or self.ctx.cache.pinned:
+            self.ctx.cache.want_library(self.ctx.library)
+
     def apply_accent(self, color: str) -> None:
         set_accent(color)
-        self.ctx.settings.set("accent", ACCENT)
+        if THEME["mode"] == "dark":  # in system mode the accent is the system's, not the person's
+            self.ctx.settings.set("accent", ACCENT)
         self._rebuild_ui()
         log.info("Accent color %s", ACCENT)
         self.toast.show_message("Accent color updated")
@@ -8221,9 +9273,23 @@ class MainWindow(QMainWindow):
         sheet.confirmed.connect(clear)
 
     def closeEvent(self, event) -> None:
+        if self.ctx.cache.moving:  # quitting now would leave the songs split between two folders
+            event.ignore()
+            self._close_after_move = True
+            self.notify("Moving your saved songs: Tapedeck closes when that's done.")
+            return
         self.ctx.player.shutdown()
         self.ctx.library.flush()
+        if _newpipe_service is not None:
+            _newpipe_service.shutdown()
         super().closeEvent(event)
+
+    def _save_failed(self, reason: str) -> None:
+        now = time.monotonic()
+        if now - self._save_warned > 60:  # once a minute at most
+            self._save_warned = now
+            self.notify(f"Couldn't save your library ({reason}). Your changes are kept, and saved "
+                        "as soon as it works again.")
 
 
 # ── Theme ────────────────────────────────────────────────────────────────────
@@ -8273,6 +9339,8 @@ QLineEdit {{ background: {BLACK}; color: {WHITE}; border: 1px solid {HAIRLINE_HI
             border-radius: 9px; padding: 9px 12px;
             selection-background-color: {ACCENT}; selection-color: {ON_ACCENT}; }}
 QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
+QScrollArea#SheetScroll, QWidget#SheetContent {{ background: transparent; }}
+#NowPlaying {{ background: {BLACK}; }}
 QComboBox#Choice {{ background: {BLACK}; color: {WHITE}; border: 1px solid {HAIRLINE_HI};
             border-radius: 9px; padding: 8px 12px; }}
 QComboBox#Choice:focus, QComboBox#Choice:on {{ border: 1px solid {ACCENT}; }}
@@ -8382,6 +9450,303 @@ def build_palette() -> QPalette:
 
 
 # ── Startup ──────────────────────────────────────────────────────────────────
+# ── Videos ───────────────────────────────────────────────────────────────────
+VIDEO_QUALITIES = (("1080", "1080p"), ("720", "720p"), ("480", "480p"), ("360", "360p"))
+VIDEO_FORMATS = (("mp4", "MP4 (plays everywhere)"), ("best", "Best available (VP9 or AV1)"))
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
+
+
+def video_format_args(quality: str, fmt: str) -> list[str]:
+    """yt-dlp options for a video of at most this height. Joining YouTube's separate video and
+    audio streams needs ffmpeg; without it, only a single file with both (usually 360p) works."""
+    height = quality if quality in dict(VIDEO_QUALITIES) else "720"
+    if not ffmpeg_available():
+        return ["-f", f"b[height<={height}]/b"]
+    if fmt == "best":
+        return ["-f", f"bv*[height<={height}]+ba/b[height<={height}]/b",
+                "--merge-output-format", "mkv"]
+    return ["-f", f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/b[height<={height}][ext=mp4]/"
+                  f"bv*[height<={height}]+ba/b", "--merge-output-format", "mp4"]
+
+
+class VideoJob(QObject):
+    """Downloads one song's video with yt-dlp, reporting progress."""
+
+    progressed = Signal(str, float)      # video id, 0 to 1
+    finished = Signal(str, object, str)  # video id, the file (or None), why it failed
+
+    TIMEOUT_MS = 30 * 60_000
+
+    def __init__(self, video_id: str, folder: Path, quality: str, fmt: str,
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.video_id, self.folder, self.quality, self.fmt = video_id, folder, quality, fmt
+        self.lines: deque[str] = deque(maxlen=80)
+        self.process: QProcess | None = None
+        self._newpipe: NewPipeCall | None = None
+        self._pieces: dict[str, PieceDownload] = {}  # "video"/"audio"/"single" → download
+        self._shares: dict[str, float] = {}
+        self._parts: dict[str, Path] = {}
+        self._timer = single_shot(self, self.cancel)
+
+    def start(self) -> None:
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QTimer.singleShot(0, lambda: self.finished.emit(self.video_id, None, str(exc)))
+            return
+        if newpipe_wanted():
+            args = ["video", self.video_id, "--height", self.quality, "--format", self.fmt]
+            if not ffmpeg_available():
+                args.append("--single")  # one file with sound: nothing to join
+            call = NewPipeCall(args, self)
+            call.answered.connect(self._newpipe_answered)
+            self._newpipe = call
+            call.start()
+            return
+        self._start_ytdlp()
+
+    # NewPipe: the video and its sound come as separate streams (above 360p), downloaded
+    # side by side in pieces, then joined by ffmpeg without re-encoding.
+    def _newpipe_answered(self, data, problem: str) -> None:
+        self._newpipe = None
+        data = data if isinstance(data, dict) else {}
+        streams = {name: data.get(name) for name in ("single", "video", "audio")
+                   if isinstance(data.get(name), dict) and str(data[name].get("url", "")).startswith("http")}
+        if "single" in streams:
+            wanted = {"single": streams["single"]}
+        elif "video" in streams and "audio" in streams:
+            wanted = {"video": streams["video"], "audio": streams["audio"]}
+        else:
+            log.info("NewPipe couldn't find the video of %s (%s); asking yt-dlp", self.video_id, problem)
+            self._start_ytdlp()
+            return
+        weights = {"single": 1.0, "video": 0.85, "audio": 0.15}
+        for name, stream in wanted.items():
+            ext = re.sub(r"[^a-z0-9]", "", str(stream.get("ext") or "mp4").lower()) or "mp4"
+            part = self.folder / (f"{self.video_id}.{ext}" if name == "single" else f"{self.video_id}.{name}.{ext}")
+            piece = PieceDownload(stream["url"], part, stream.get("http_headers") or {}, self)
+            piece.progressed.connect(lambda share, n=name, w=weights[name]: self._piece_progress(n, share * w))
+            piece.finished.connect(lambda ok, why, n=name: self._piece_done(n, ok, why))
+            self._pieces[name], self._parts[name], self._shares[name] = piece, part, 0.0
+        self._timer.start(self.TIMEOUT_MS)
+        for piece in list(self._pieces.values()):
+            piece.start()
+
+    def _piece_progress(self, name: str, share: float) -> None:
+        self._shares[name] = share
+        self.progressed.emit(self.video_id, min(1.0, sum(self._shares.values())))
+
+    def _piece_done(self, name: str, ok: bool, problem: str) -> None:
+        self._pieces.pop(name, None)
+        if not ok:
+            for piece in list(self._pieces.values()):
+                piece.cancel()
+            self._pieces.clear()
+            self._remove_parts()
+            log.info("NewPipe's download of the video of %s failed (%s); asking yt-dlp", self.video_id, problem)
+            self._start_ytdlp()
+            return
+        if self._pieces:
+            return  # the other part is still coming
+        if "single" in self._parts:
+            self._timer.stop()
+            self.finished.emit(self.video_id, self._parts["single"], "")
+            return
+        self._join()
+
+    def _join(self) -> None:
+        container = "mkv" if self.fmt == "best" else "mp4"
+        self._joined = self.folder / f"{self.video_id}.{container}"
+        process = QProcess(self)
+        process.setProgram(tool("ffmpeg"))
+        process.setArguments(["-y", "-loglevel", "error", "-i", str(self._parts["video"]),
+                              "-i", str(self._parts["audio"]), "-map", "0:v:0", "-map", "1:a:0",
+                              "-c", "copy", str(self._joined)])
+        process.finished.connect(lambda code, _status: self._joined_done(code))
+        process.errorOccurred.connect(self._join_error)
+        self.process = process
+        process.start()
+
+    def _joined_done(self, code: int) -> None:
+        self._timer.stop()
+        self._remove_parts()
+        if code == 0 and self._joined.is_file():
+            self.finished.emit(self.video_id, self._joined, "")
+        else:
+            with contextlib.suppress(OSError):
+                self._joined.unlink()
+            self.finished.emit(self.video_id, None, "ffmpeg couldn't join the video and its sound.")
+
+    def _join_error(self, error) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._timer.stop()
+            self._remove_parts()
+            self.finished.emit(self.video_id, None, ffmpeg_hint().replace("MP3", "Videos above 360p"))
+
+    def _remove_parts(self) -> None:
+        for name, part in self._parts.items():
+            if name != "single":
+                with contextlib.suppress(OSError):
+                    part.unlink()
+
+    def _start_ytdlp(self) -> None:
+        process = QProcess(self)
+        args = [*video_format_args(self.quality, self.fmt), "--no-playlist", "--newline",
+                "--progress", "--no-mtime", "--socket-timeout", "15",
+                "-o", str(self.folder / "%(id)s.%(ext)s"), "--print", "after_move:filepath",
+                *account_args(process), watch_url(self.video_id)]
+        process.setProgram(tool("yt-dlp"))
+        process.setArguments(args)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(self._read)
+        process.finished.connect(lambda code, _status: self._done(code))
+        process.errorOccurred.connect(self._error)
+        self.process = process
+        self._timer.start(self.TIMEOUT_MS)
+        process.start()
+
+    def _read(self) -> None:
+        if self.process is None:
+            return
+        text = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        for line in text.splitlines():
+            self.lines.append(line)
+            match = re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
+            if match:
+                self.progressed.emit(self.video_id, min(1.0, float(match.group(1)) / 100))
+
+    def _done(self, code: int) -> None:
+        self._timer.stop()
+        self._read()
+        path = None
+        for line in reversed(self.lines):
+            candidate = Path(line.strip()) if line.strip() else None
+            if candidate is not None and candidate.suffix.lower() in VIDEO_EXTS and candidate.is_file():
+                path = candidate
+                break
+        if code == 0 and path is not None:
+            self.finished.emit(self.video_id, path, "")
+        else:
+            self.finished.emit(self.video_id, None, describe_failure(list(self.lines)[-12:]))
+
+    def _error(self, error) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._timer.stop()
+            self.finished.emit(self.video_id, None, "Downloading videos needs yt-dlp. " + install_hint("yt-dlp"))
+
+    def cancel(self) -> None:
+        if self._newpipe is not None:
+            self._newpipe.kill()
+        for piece in list(self._pieces.values()):
+            piece.cancel()
+        self._pieces.clear()
+        if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.kill()
+
+
+class VideoStore(QObject):
+    """Saved videos, one file per song (<songs folder>/videos/<video id>.<ext>)."""
+
+    changed = Signal(str)  # video id: started, progressed, finished or failed
+
+    def __init__(self, folder: Path, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.folder = folder
+        self.files: dict[str, Path] = {}
+        self.jobs: dict[str, VideoJob] = {}
+        self.progress: dict[str, float] = {}
+        self.errors: dict[str, str] = {}
+        self.paused = False
+        self._waiting: list[tuple[str, str, str]] = []
+        self._scan()
+
+    def pause(self) -> None:
+        """Hold downloads (the folder is moving); the ones under way start again on resume."""
+        self.paused = True
+        for video_id, job in list(self.jobs.items()):
+            self._waiting.append((video_id, job.quality, job.fmt))
+            job.cancel()
+        self.jobs.clear()
+        self.progress.clear()
+
+    def resume(self) -> None:
+        self.paused = False
+        waiting, self._waiting = self._waiting, []
+        for video_id, quality, fmt in waiting:
+            self.download(video_id, quality, fmt)
+
+    def _scan(self) -> None:
+        self.files.clear()
+        try:
+            entries = list(self.folder.iterdir()) if self.folder.is_dir() else []
+        except OSError:
+            entries = []
+        for entry in entries:  # yt-dlp's pieces ("abc.f137.mp4", ".part") don't match an id
+            if entry.suffix.lower() in VIDEO_EXTS and VIDEO_ID.fullmatch(entry.stem) and entry.is_file():
+                self.files[entry.stem] = entry
+
+    def set_folder(self, folder: Path) -> None:
+        self.folder = folder
+        self._scan()
+
+    def path_for(self, video_id: str) -> Path | None:
+        path = self.files.get(video_id)
+        return path if path is not None and path.is_file() else None
+
+    def download(self, video_id: str, quality: str, fmt: str) -> None:
+        if not video_id or self.path_for(video_id) is not None or video_id in self.jobs:
+            return
+        if self.paused:
+            self._waiting.append((video_id, quality, fmt))
+            return
+        job = VideoJob(video_id, self.folder, quality, fmt, self)
+        job.progressed.connect(self._progressed)
+        job.finished.connect(self._finished)
+        self.jobs[video_id] = job
+        self.progress[video_id] = 0.0
+        self.errors.pop(video_id, None)
+        log.info("Downloading the video of %s (%sp, %s)", video_id, quality, fmt)
+        job.start()
+        self.changed.emit(video_id)
+
+    def _progressed(self, video_id: str, fraction: float) -> None:
+        self.progress[video_id] = fraction
+        self.changed.emit(video_id)
+
+    def _finished(self, video_id: str, path, error: str) -> None:
+        if video_id not in self.jobs:
+            return  # cancelled (a pause), and it reported in anyway
+        job = self.jobs.pop(video_id, None)
+        self.progress.pop(video_id, None)
+        if path is not None:
+            self.files[video_id] = Path(path)
+            log.info("Saved the video of %s", video_id)
+        else:
+            self.errors[video_id] = error or "The video couldn't be downloaded."
+            log.warning("Couldn't download the video of %s: %s", video_id, error)
+        if job is not None:
+            job.deleteLater()
+        self.changed.emit(video_id)
+
+    def forget(self, video_ids: list[str]) -> None:
+        """Delete the videos of songs that left the library."""
+        for video_id in video_ids:
+            job = self.jobs.pop(video_id, None)
+            if job is not None:
+                job.cancel()
+            path = self.files.pop(video_id, None)
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+
+
+def songs_folder(settings: Settings) -> Path:
+    """Where songs are saved (videos go in its "videos" folder)."""
+    chosen = settings.get("downloads_dir", "") or ""
+    return Path(chosen).expanduser() if isinstance(chosen, str) and chosen else AUDIO_DIR
+
+
 class Ctx:
     """Shared services, handed to every widget that needs them."""
 
@@ -8390,9 +9755,11 @@ class Ctx:
         self.library = Library(LIBRARY_FILE)
         self.fetcher = MetaFetcher()
         self.thumbs = ThumbCache(THUMB_DIR)
-        self.cache = AudioCache(AUDIO_DIR, self.settings)
+        self.cache = AudioCache(songs_folder(self.settings), self.settings)
+        self.videos = VideoStore(self.cache.folder / "videos")
         self.player = Player(self.library, SongEngine(self.cache, self.settings))
         self.library.videosForgotten.connect(self.cache.forget)
+        self.library.videosForgotten.connect(self.videos.forget)
         self.window: MainWindow | None = None
 
 
@@ -8470,10 +9837,50 @@ def _log_version(process: QProcess, tool: str) -> None:
     process.deleteLater()
 
 
+INSTANCE_NAME = f"tapedeck-{getpass.getuser()}"
+
+
+def claim_single_instance():
+    """Two copies of Tapedeck would overwrite each other's library, so a second one asks the
+    first to come forward and quits. Returns (lock, server) to keep alive, or None to quit."""
+    lock = QLockFile(str(DATA_DIR / "tapedeck.lock"))
+    lock.setStaleLockTime(0)  # held for the whole session; a crashed one's lock is still freed
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if lock.tryLock(200):
+        QLocalServer.removeServer(INSTANCE_NAME)  # one left by a crash
+        server = QLocalServer()
+        server.listen(INSTANCE_NAME)
+        return lock, server
+    socket = QLocalSocket()
+    socket.connectToServer(INSTANCE_NAME)
+    if socket.waitForConnected(1000):
+        socket.write(b"show\n")
+        socket.waitForBytesWritten(1000)
+        socket.disconnectFromServer()
+    return None
+
+
+def bring_forward(window: QMainWindow, server) -> None:
+    while server.hasPendingConnections():
+        server.nextPendingConnection().deleteLater()
+    window.showNormal()
+    window.raise_()
+    window.activateWindow()
+
+
+def prefer_x11() -> None:
+    """mpv can draw a video inside another app's window on X11 (and Windows), not on Wayland,
+    so on a Wayland desktop Tapedeck runs through XWayland, its X11 compatibility layer."""
+    if sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY") \
+            and not os.environ.get("QT_QPA_PLATFORM"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
+
+
 def main() -> int:
     import signal
 
     debug = "--debug" in sys.argv[1:]
+    prefer_x11()  # before Qt starts: it picks X11 or Wayland once
     setup_logging(debug)
     log.info("%s %s starting on %s. Log file: %s", APP_NAME, VERSION, sys.platform, LOG_FILE)
     setup_tools()
@@ -8483,21 +9890,29 @@ def main() -> int:
     QApplication.setDesktopFileName(APP_ID)
     app = QApplication([arg for arg in sys.argv if arg != "--debug"])
     app.setStyle("Fusion")
+    instance = claim_single_instance()
+    if instance is None:
+        log.info("Tapedeck is already open: showing that one instead")
+        return 0
+    _lock, server = instance
 
     ctx = Ctx()
+    ctx.library.backup()
     shutil.rmtree(cookie_copies_folder(), ignore_errors=True)  # copies left by a crash
+    set_downloader(ctx.settings.get("downloader", "ytdlp") or "ytdlp")
     set_audio_choice(ctx.settings.get("audio_format", "auto") or "auto",
                      ctx.settings.get("audio_quality", "best") or "best")
     set_account(ctx.settings.get("account_browser", "") or "", ctx.settings.get("account_file", "") or "")
     if account_label():
         log.info("Signing in to YouTube with %s", account_label())
     set_zoom(ctx.settings.get("zoom", 1.0))
-    set_accent(ctx.settings.get("accent", DEFAULT_ACCENT))
+    set_theme(ctx.settings.get("theme", "dark") or "dark", ctx.settings.get("accent", DEFAULT_ACCENT))
     apply_app_style(app)
     if ctx.library.songs:  # never treat an unreadable library as "delete every saved song"
         ctx.cache.keep_only({song.video_id for song in ctx.library.songs.values()})
     window = MainWindow(ctx)
     ctx.window = window
+    server.newConnection.connect(lambda: bring_forward(window, server))
     app.aboutToQuit.connect(ctx.player.shutdown)  # never leave mpv playing on its own
     app.aboutToQuit.connect(ctx.library.flush)
 

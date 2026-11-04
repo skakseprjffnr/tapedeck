@@ -187,8 +187,74 @@ object Offline {
         preferencesInstance?.edit()?.putStringSet("age_restricted", HashSet(next))?.apply()
     }
 
-    /** Where saved songs are kept: the app's own storage, which only Tapedeck can open. */
-    fun folderPath(context: Context): String = File(context.applicationContext.filesDir, "songs").absolutePath
+    /** Where saved songs are kept. */
+    fun folderPath(context: Context): String = placeDir(context, currentPlace(context)).absolutePath
+
+    /** Where songs can be kept: private storage, Tapedeck's folder in shared storage, an SD card. */
+    fun places(context: Context): List<Pair<String, String>> {
+        val external = context.applicationContext.getExternalFilesDirs(null)
+        val places = mutableListOf("private" to "This phone")
+        if (external.isNotEmpty() && external[0] != null) places.add("phone" to "Phone storage")
+        if (external.size > 1 && external[1] != null) places.add("sd" to "SD card")
+        return places
+    }
+
+    fun currentPlace(context: Context): String = preferences(context).getString("place", "private") ?: "private"
+
+    /** A move chosen in Settings, made the next time Tapedeck starts. */
+    fun nextPlace(context: Context): String? = preferences(context).getString("place_next", null)
+
+    fun choosePlace(context: Context, place: String) {
+        val editor = preferences(context).edit()
+        if (place == currentPlace(context)) editor.remove("place_next") else editor.putString("place_next", place)
+        editor.apply()
+    }
+
+    private fun placeDir(context: Context, place: String): File {
+        val app = context.applicationContext
+        val external = app.getExternalFilesDirs(null)
+        val base = when (place) {
+            "phone" -> external.getOrNull(0)
+            "sd" -> external.getOrNull(1)
+            else -> null
+        } ?: app.filesDir
+        return File(base, "songs")
+    }
+
+    /**
+     * Makes a move chosen in Settings, if one is waiting and nothing has opened the store yet.
+     * Copying can take a while, so it runs on a background thread; [done] runs when it's over.
+     * Returns false when there's nothing to move now.
+     */
+    fun movePending(context: Context, done: () -> Unit): Boolean {
+        val app = context.applicationContext
+        val next = nextPlace(app) ?: return false
+        if (cacheInstance != null) return false  // already in use (by playback): next time
+        val from = placeDir(app, currentPlace(app))
+        val to = placeDir(app, next)
+        io.execute {
+            val moved = moveFolder(from, to)
+            val editor = preferences(app).edit().remove("place_next")
+            if (moved) editor.putString("place", next)
+            editor.apply()
+            main.post(done)
+        }
+        return true
+    }
+
+    private fun moveFolder(from: File, to: File): Boolean {
+        if (!from.exists()) return true
+        to.parentFile?.mkdirs()
+        if (!to.exists() && from.renameTo(to)) return true  // same storage: instant
+        return try {
+            from.copyRecursively(to, overwrite = true)
+            from.deleteRecursively()
+            true
+        } catch (e: Exception) {
+            to.deleteRecursively()  // a half copy would only take space
+            false
+        }
+    }
 
     @Synchronized
     private fun database(context: Context): StandaloneDatabaseProvider =
@@ -203,7 +269,8 @@ object Offline {
         val provider = database(app)
         val old = File(app.cacheDir, "audio")  // where 0.7.0 kept played songs
         if (old.exists()) runCatching { SimpleCache.delete(old, provider) }
-        return SimpleCache(File(app.filesDir, "songs"), NoOpCacheEvictor(), provider).also { cacheInstance = it }
+        val folder = placeDir(app, currentPlace(app))
+        return SimpleCache(folder, NoOpCacheEvictor(), provider).also { cacheInstance = it }
     }
 
     /** Where audio comes from: a song's YouTube link turns into its audio stream when needed. */

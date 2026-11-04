@@ -87,6 +87,12 @@ Invoke-Native $py @(
     (Join-Path $Root "tapedeck.py")
 )
 
+# Qt pieces Tapedeck never uses: the software OpenGL fallback (mpv draws videos itself, and
+# the interface needs no OpenGL) and Qt's translations (Tapedeck is in English). About 25 MB.
+Get-ChildItem -Path $App -Recurse -File -Filter "opengl32sw.dll" | Remove-Item -Force
+Get-ChildItem -Path $App -Recurse -Directory -Filter "translations" |
+    Where-Object { $_.FullName -like "*PySide6*" } | Remove-Item -Recurse -Force
+
 Step "Bundling yt-dlp, Deno and mpv"
 New-Item -ItemType Directory -Force -Path $Tools | Out-Null
 Get-File "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" (Join-Path $Tools "yt-dlp.exe")
@@ -126,6 +132,13 @@ if (-not $mpvExe) {
     throw "mpv.exe wasn't in $($asset.name)"
 }
 Copy-Item $mpvExe.FullName $Tools
+# NewPipe as the downloader (it needs Java, which the person installs if they want it)
+$newPipeJar = Join-Path $Root "desktop\newpipe\build\libs\tapedeck-newpipe.jar"
+if (Test-Path $newPipeJar) {
+    Copy-Item $newPipeJar $Tools
+} else {
+    Write-Host "No NewPipe helper was built, so the installer goes without it"
+}
 Get-ChildItem -Path $mpvExe.DirectoryName -Filter "*.dll" | Copy-Item -Destination $Tools
 
 foreach ($exe in @("yt-dlp.exe", "deno.exe", "mpv.exe")) {

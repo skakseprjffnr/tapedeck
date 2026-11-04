@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -22,6 +23,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private var pending: ListenableFuture<MediaController>? = null
     private val controller = mutableStateOf<MediaController?>(null)
+    private val moving = mutableStateOf(false)  // saved songs moving to the place chosen in Settings
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(  // light bar icons: the app is always dark
@@ -30,12 +32,23 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         val store = Tapedeck.store(this)
-        Tapedeck.fillInDetails(store)
-        setContent { TapedeckApp(store, controller.value) }
+        // A move chosen in Settings happens now, before anything opens the saved songs.
+        moving.value = Offline.movePending(this) {
+            moving.value = false
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) connect()  // else onStart does
+            Tapedeck.fillInDetails(store)
+        }
+        if (!moving.value) Tapedeck.fillInDetails(store)
+        setContent { if (moving.value) MovingScreen() else TapedeckApp(store, controller.value) }
     }
 
     override fun onStart() {
         super.onStart()
+        if (!moving.value) connect()
+    }
+
+    private fun connect() {
+        if (pending != null) return
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         pending = future

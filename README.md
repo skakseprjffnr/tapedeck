@@ -15,7 +15,11 @@ This pulls in `pyside6`, `yt-dlp`, `yt-dlp-ejs` (which brings `deno`) and
 `sudo pacman -R tapedeck`.
 
 Optional extras: `ttf-ibm-plex` (the intended typeface), `mpv-mpris`
-(media keys and desktop controls), `qt6-wayland` (native Wayland).
+(media keys and desktop controls), `ffmpeg` (videos above 360p, and MP3s),
+`jre-openjdk` (NewPipe as the downloader).
+
+Only one Tapedeck runs at a time: opening it again brings the open window
+forward, since two would overwrite each other's library.
 
 To run it without installing:
 
@@ -48,6 +52,9 @@ python tapedeck.py
 | Double-click a song's **title** | Rename it (clear the text to go back to the video's title) |
 | Right-click any song | **Add to categories…**: tick every category it should be in, untick to take it out. Also works on the song in the bottom bar |
 | Right-click a song, **Copy YouTube link** or **Copy YouTube Music link** | Put the song's link on the clipboard. Also works on the song in the bottom bar |
+| Click a song's name | Play it (the same as its play button) |
+| Right-click a song, **Rename…** | Give it your own title |
+| The **arrow** at the right of the bottom bar | Expand the player: the song's video, or a way to download it |
 | Right-click a song, **Save for instant play** | Save it now, and keep it saved even with automatic saving off |
 | Right-click a category, **Save all for instant play** | The same for all its songs (also the download button on its page) |
 | Right-click a song, **Remove from this category** | Take it out of just that category |
@@ -105,6 +112,50 @@ title, length, and your accent color.
   duplicates.
 - The same code also works in **+** → **Import Playlist** on another computer,
   for moving your whole library there.
+
+## The expanded player and videos
+
+The arrow at the right of the bottom bar expands the player over the window. If
+the song's video is downloaded, mpv shows it there, with the song's own sound
+and clock; otherwise you see the artwork and a **Download the video** button,
+with its quality and format. The player stays expanded as songs go by, until you
+lower it (the arrow again, or Esc).
+
+Add song also has **Download audio** (ticked to start with) and **Download
+video**, each with its settings below. Settings, under **When adding a song**,
+chooses which are ticked to start with and the video quality and format.
+
+- mpv draws inside Tapedeck's window on X11 and Windows. On a Wayland desktop,
+  Tapedeck runs through XWayland for this (set `QT_QPA_PLATFORM` yourself to
+  override it).
+- Above 360p, YouTube sends video and sound separately, and joining them needs
+  ffmpeg (Arch has it with mpv; on Windows, `winget install ffmpeg`).
+
+## Appearance and where songs go
+
+Settings, under **Appearance**, switches between Tapedeck's dark theme and your
+system's theme (its colors, light or dark, and its accent), and follows the
+system when it changes. KDE's colors come through directly; on GNOME, Qt uses
+GTK's colors when `QT_QPA_PLATFORMTHEME=gtk3` is set in your environment.
+
+The songs folder (Settings, **Change**) can be anywhere; saved songs and
+videos move there in the background.
+
+## Downloader: yt-dlp or NewPipe
+
+Settings, under **Downloader**, picks what finds and downloads songs:
+
+- **yt-dlp** (the default): the most complete, and it can sign in for
+  age-restricted songs.
+- **NewPipe**: NewPipeExtractor, the library the phone app uses, through a small
+  Java helper. It finds songs quicker and needs no JavaScript runtime, but it
+  can't sign in, so anything it can't get (age-restricted songs, say) comes
+  through yt-dlp instead. MP3s are converted by yt-dlp too.
+
+NewPipe needs Java 17 or later: `sudo pacman -S jre-openjdk` (on Windows,
+`winget install EclipseAdoptium.Temurin.21.JRE`). The helper is built when you
+build the package: `makepkg -si` installs Gradle and a JDK for that, and
+`makepkg -sri` removes them again afterwards.
 
 ## Audio quality and saving by hand
 
@@ -189,10 +240,10 @@ open its **Actions** tab, choose **Windows build** and click **Run workflow**.
 After about ten minutes, download **Tapedeck-windows** from the run's
 Artifacts. It contains:
 
-- `Tapedeck-0.12.0-windows-setup.exe`, an installer that needs no admin rights
-- `Tapedeck-0.12.0-windows-portable.zip`, which runs from any folder
+- `Tapedeck-1.0.0-windows-setup.exe`, an installer that needs no admin rights
+- `Tapedeck-1.0.0-windows-portable.zip`, which runs from any folder
 
-Pushing a tag such as `v0.12.0` builds the same files (and the Android app) and
+Pushing a tag such as `v1.0.0` builds the same files (and the Android app) and
 attaches them to that release, which makes them easy to share.
 
 **On a Windows PC.** Install Python 3.11 or newer, plus Inno Setup 6 if you
@@ -273,7 +324,9 @@ file managers can't open them):
   64 kbps) for songs saved from YouTube. Songs copied from your computer come in
   its format, so choose MP3 there if you want MP3s.
 - **Saving songs**: saving every song automatically, mobile data, and deleting
-  saved songs. With automatic saving off, a song's or category's menu saves it
+  saved songs. **Saved songs folder** chooses this phone, the phone's shared
+  storage (reachable over USB, in Android/data/app.tapedeck.player) or an SD
+  card; the songs move when Tapedeck next starts (**Restart now** does it). With automatic saving off, a song's or category's menu saves it
   by hand (**Save to this phone**), and **Remove from this phone** deletes it.
 
 ### Installing it
@@ -318,10 +371,20 @@ automatically, alongside the Windows files. To build it yourself, open the
 Settings has an **Open folder** button for the saved songs.
 
 - Library: `~/.local/share/tapedeck/library.json` (plain JSON, safe to back up)
+- Library backups: `~/.local/share/tapedeck/backups/` (one a day, the last
+  seven). To go back to one, quit Tapedeck and copy it over `library.json`.
 - Settings (volume, saving on/off): `~/.local/share/tapedeck/settings.json`
 - Saved songs: `~/.cache/tapedeck/audio/` (removed songs are deleted from here)
 - Thumbnails: `~/.cache/tapedeck/thumbs/`
 - Log: `~/.local/state/tapedeck/tapedeck.log`
+
+## Checking changes
+
+`python tests/run.py` runs every check: the desktop suites (against stand-ins
+for Qt, so no display is needed), plus checks of the Android sources, the
+Windows build files and the phone app's icons. GitHub runs it on every push.
+The QR test reads codes with OpenCV: `pip install numpy opencv-python-headless`.
+None of this is installed with Tapedeck.
 
 ## If playback stops working
 
