@@ -13,11 +13,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import android.view.SurfaceView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -83,6 +85,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -92,9 +98,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.session.MediaController
 import coil.compose.AsyncImage
 import com.journeyapps.barcodescanner.ScanContract
@@ -116,6 +125,7 @@ private sealed interface Screen {
     data class Open(val categoryId: String) : Screen
     data object Import : Screen
     data object Settings : Screen
+    data class Playing(val back: Screen) : Screen
 }
 
 /** The computer's presets, in the same order. */
@@ -253,6 +263,7 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
     val status by Offline.status.collectAsState()
     val saved by Offline.saved.collectAsState()
     val restricted by Offline.ageRestricted.collectAsState()
+    val videos by Offline.videos.collectAsState()
     var mobileData by remember { mutableStateOf(Offline.mobileDataAllowed(context)) }
     // Checked on every recomposition (each second while saving), so coming back from the
     // phone's settings shows the change.
@@ -320,6 +331,16 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
                                     playingId = player.videoId,
                                     saved = saved,
                                     restricted = restricted,
+                                    videos = videos,
+                                    onVideos = { songIds, keep ->
+                                        if (keep) {
+                                            Offline.downloadVideos(context, songIds)
+                                            val what = if (songIds.size == 1) "the video" else "${songIds.size} videos"
+                                            Toast.makeText(context, "Downloading $what to this phone", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Offline.deleteVideos(context, songIds)
+                                        }
+                                    },
                                     automatic = status.enabled,
                                     onSaveSongs = { songIds ->
                                         Offline.pin(context, songIds, store.categories.value)
@@ -334,6 +355,10 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
                                     onPlay = { index, shuffle -> playCategory(controller, category, index, shuffle) },
                                 )
                             }
+                        }
+                        is Screen.Playing -> {
+                            BackHandler { screen = current.back }
+                            NowPlayingScreen(player, controller, videos, onBack = { screen = current.back })
                         }
                         Screen.Import -> {
                             BackHandler { screen = Screen.Library }
@@ -358,7 +383,10 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
                         }
                     }
                 }
-                if (player.videoId != null) MiniPlayer(player, controller)
+                if (player.videoId != null) {
+                    val open = screen.let { now -> if (now is Screen.Playing) null else ({ screen = Screen.Playing(now) }) }
+                    MiniPlayer(player, controller, onOpen = open)
+                }
             }
         }
     }
@@ -580,6 +608,8 @@ private fun CategoryScreen(
     playingId: String?,
     saved: Set<String>,
     restricted: Set<String>,
+    videos: VideoStatus,
+    onVideos: (List<String>, Boolean) -> Unit,
     automatic: Boolean,
     onSaveSongs: (List<String>) -> Unit,
     onUnsaveSongs: (List<String>) -> Unit,
@@ -620,6 +650,24 @@ private fun CategoryScreen(
                                     onClick = {
                                         menu = false
                                         onUnsaveSongs(songIds)
+                                    },
+                                )
+                            }
+                            val waiting = videos.saved + videos.progress.keys
+                            DropdownMenuItem(
+                                text = { Text("Download all videos") },
+                                enabled = songIds.any { it !in waiting },
+                                onClick = {
+                                    menu = false
+                                    onVideos(songIds.filter { it !in waiting }, true)
+                                },
+                            )
+                            if (songIds.any { it in waiting || it in videos.failed }) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete all videos") },
+                                    onClick = {
+                                        menu = false
+                                        onVideos(songIds, false)
                                     },
                                 )
                             }
@@ -667,6 +715,13 @@ private fun CategoryScreen(
                     saved = song.videoId in saved,
                     restricted = song.videoId in restricted && song.videoId !in saved,
                     onSave = { onSaveSongs(listOf(song.videoId)) },
+                    video = when (song.videoId) {
+                        in videos.saved -> "saved"
+                        in videos.progress -> "downloading"
+                        in videos.failed -> "failed"
+                        else -> ""
+                    },
+                    onVideo = { keep -> onVideos(listOf(song.videoId), keep) },
                     onUnsave = if (!automatic) ({ onUnsaveSongs(listOf(song.videoId)) }) else null,
                     onClick = { onPlay(index, false) },
                     onRemove = { store.removeSong(category.id, song.videoId) },
@@ -703,6 +758,8 @@ private fun SongRow(
     saved: Boolean,
     restricted: Boolean,
     onSave: () -> Unit,
+    video: String,  // "saved", "downloading", "failed" or ""
+    onVideo: (Boolean) -> Unit,
     onUnsave: (() -> Unit)?,
     onClick: () -> Unit,
     onRemove: () -> Unit,
@@ -772,6 +829,17 @@ private fun SongRow(
                         onUnsave()
                     })
                 }
+                when (video) {
+                    "saved", "failed" -> DropdownMenuItem(text = { Text("Delete the video") }, onClick = {
+                        menu = false
+                        onVideo(false)
+                    })
+                    "downloading" -> DropdownMenuItem(text = { Text("Downloading the video…") }, enabled = false, onClick = {})
+                    else -> DropdownMenuItem(text = { Text("Download the video") }, onClick = {
+                        menu = false
+                        onVideo(true)
+                    })
+                }
                 DropdownMenuItem(text = { Text("Remove from this category") }, onClick = {
                     menu = false
                     onRemove()
@@ -782,7 +850,7 @@ private fun SongRow(
 }
 
 @Composable
-private fun MiniPlayer(state: PlayerUi, controller: MediaController?) {
+private fun MiniPlayer(state: PlayerUi, controller: MediaController?, onOpen: (() -> Unit)? = null) {
     val accent = MaterialTheme.colorScheme.primary
     // While dragging, the bar and the time follow the finger; the song jumps there on release.
     var dragging by remember { mutableStateOf<Float?>(null) }
@@ -792,7 +860,9 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?) {
     Column(Modifier.fillMaxWidth().background(Panel)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            modifier = Modifier
+                .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         ) {
             AsyncImage(
                 model = "https://i.ytimg.com/vi/${state.videoId}/mqdefault.jpg",
@@ -859,6 +929,130 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?) {
                 textAlign = TextAlign.End, modifier = Modifier.width(44.dp))
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NowPlayingScreen(state: PlayerUi, controller: MediaController?, videos: VideoStatus, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val videoId = state.videoId
+    var hasPicture by remember { mutableStateOf(false) }  // the playing song came with its video
+    var aspect by remember { mutableStateOf(16f / 9f) }
+    DisposableEffect(controller) {
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                hasPicture = tracks.containsType(C.TRACK_TYPE_VIDEO)
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
+            }
+        }
+        controller?.addListener(listener)
+        hasPicture = controller?.currentTracks?.containsType(C.TRACK_TYPE_VIDEO) == true
+        onDispose { controller?.removeListener(listener) }
+    }
+    val saved = videoId != null && videoId in videos.saved
+    Scaffold(
+        containerColor = Background,
+        topBar = {
+            TopAppBar(
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
+            )
+        },
+    ) { padding ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(padding).fillMaxSize().padding(horizontal = 20.dp),
+        ) {
+            val frame = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            if (saved && hasPicture && controller != null) {
+                VideoSurface(controller, frame.aspectRatio(aspect).background(Color.Black))
+            } else {
+                AsyncImage(
+                    model = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = frame.aspectRatio(16f / 9f).background(Raised),
+                )
+            }
+            Text(state.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (state.channel.isNotEmpty()) Text(state.channel, color = Smoke)
+            if (videoId != null) {
+                val progress = videos.progress[videoId]
+                val failed = videos.failed[videoId]
+                when {
+                    saved && !hasPicture -> {
+                        Text("The video is saved. It shows from the next time this song starts.", color = Smoke)
+                        OutlinedButton(onClick = { replay(controller) }) { Text("Show it now") }
+                    }
+                    saved -> {}
+                    progress != null -> {
+                        Text("Downloading the video… ${(progress * 100).toInt()}%", color = Smoke)
+                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    }
+                    failed != null -> {
+                        Text("The video didn't download: $failed", color = Danger)
+                        TextButton(onClick = { Offline.downloadVideos(context, listOf(videoId)) }) { Text("Try again") }
+                    }
+                    else -> {
+                        Button(onClick = { Offline.downloadVideos(context, listOf(videoId)) }) { Text("Download the video") }
+                        Text("At ${Offline.videoQuality(context)}p (change it in Settings), kept on this phone " +
+                            "with the songs. It plays here, in step with the song.",
+                            color = Smoke, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Where the saved video plays. The picture is decoded only while it's on screen. */
+@Composable
+private fun VideoSurface(controller: MediaController, modifier: Modifier) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view = remember { SurfaceView(context) }
+    DisposableEffect(controller, view, lifecycle) {
+        fun show(on: Boolean) {
+            controller.trackSelectionParameters = controller.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !on).build()
+        }
+        controller.setVideoSurfaceView(view)
+        show(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) show(true)
+            if (event == Lifecycle.Event.ON_STOP) show(false)  // nobody's watching
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            show(false)
+            controller.clearVideoSurfaceView(view)
+        }
+    }
+    AndroidView(factory = { view }, modifier = modifier)
+}
+
+/** Load the queue again where it is, so the playing song picks up a video saved meanwhile. */
+private fun replay(controller: MediaController?) {
+    controller ?: return
+    val items = (0 until controller.mediaItemCount).map { controller.getMediaItemAt(it) }
+    val index = controller.currentMediaItemIndex
+    val position = controller.currentPosition
+    val playing = controller.playWhenReady
+    controller.setMediaItems(items, index, position)
+    controller.prepare()
+    controller.playWhenReady = playing
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -995,6 +1189,7 @@ private fun SettingsScreen(
     var confirmClear by remember { mutableStateOf<String?>(null) }  // "clear" or "resave"
     var audioFormat by remember { mutableStateOf(Offline.audioFormat(context)) }
     var audioQuality by remember { mutableStateOf(Offline.audioQuality(context)) }
+    var videoQuality by remember { mutableStateOf(Offline.videoQuality(context)) }
     val accent = MaterialTheme.colorScheme.primary
     val typedColor = normalizeHex(typed)
     val (hint, warn) = when {
@@ -1116,6 +1311,24 @@ private fun SettingsScreen(
             Text("Songs saved from YouTube from now on use this; songs already saved keep theirs. " +
                 "Songs copied from your computer come in its format (set it there, where MP3 is " +
                 "also possible).", color = Smoke, style = MaterialTheme.typography.bodySmall)
+
+            HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 4.dp))
+            Text("Video quality", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (key in listOf("360", "480", "720", "1080")) {
+                    FilterChip(
+                        selected = videoQuality == key,
+                        onClick = {
+                            videoQuality = key
+                            Offline.setVideoQuality(context, key)
+                        },
+                        label = { Text("${key}p") },
+                    )
+                }
+            }
+            Text("For videos you download from a song's or a category's menu. A 4-minute video is " +
+                "about 15 MB at 360p, 50 MB at 720p and 90 MB at 1080p.",
+                color = Smoke, style = MaterialTheme.typography.bodySmall)
 
             HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 4.dp))
             Text("Saving songs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

@@ -69,7 +69,7 @@ from PySide6.QtWidgets import (
 APP_NAME = "Tapedeck"
 APP_ID = "tapedeck"
 IS_WINDOWS = sys.platform == "win32"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # ── Design tokens ────────────────────────────────────────────────────────────
 # Strict black and white. The accent only marks actions and what is playing.
@@ -530,12 +530,49 @@ class Song:
 
 
 @dataclass
+class Follow:
+    """A YouTube playlist a category follows: songs that show up in it are added to the category."""
+    list_id: str
+    title: str = ""
+    seen: list[str] | None = None  # every video seen in it so far; None until it's first read
+    checked: float = 0.0           # when it was last read
+    problem: str = ""              # why the last check didn't work ("" when it did)
+
+
+def read_follow(raw) -> Follow | None:
+    if not isinstance(raw, dict) or not PLAYLIST_ID.fullmatch(str(raw.get("list") or "")):
+        return None
+    seen = raw.get("seen")
+    try:
+        checked = float(raw.get("checked") or 0.0)
+    except (TypeError, ValueError):
+        checked = 0.0
+    return Follow(list_id=str(raw["list"]), title=str(raw.get("title") or ""),
+                  seen=[video for video in seen if isinstance(video, str) and VIDEO_ID.fullmatch(video)]
+                  if isinstance(seen, list) else None,
+                  checked=checked, problem=str(raw.get("problem") or ""))
+
+
+def follow_data(follow: Follow) -> dict:
+    return {"list": follow.list_id, "title": follow.title, "seen": follow.seen,
+            "checked": follow.checked, "problem": follow.problem}
+
+
+def follow_problem(list_id: str) -> str:
+    """Why this playlist can't be followed, or "" when it can."""
+    if list_id.startswith("RD"):
+        return "That's a Mix: YouTube makes a new one each time it's opened, so it can't be followed."
+    return ""
+
+
+@dataclass
 class Category:
     id: str
     title: str
     subtitle: str = ""
     song_ids: list[str] = field(default_factory=list)
     share_id: str = ""  # the same in every copy made from share codes, so updates are recognized
+    follow: Follow | None = None  # a YouTube playlist whose new songs come in too
 
 
 class Library(QObject):
@@ -546,6 +583,7 @@ class Library(QObject):
     songChanged = Signal(str)           # song id: title or details changed
     videosForgotten = Signal(list)      # video ids no song uses any more
     saveFailed = Signal(str)            # why it couldn't be written (it stays in memory)
+    followChanged = Signal(str)         # category id: started or stopped following a playlist
     categoryRenamed = Signal(str)       # category id: title or subtitle changed
 
     def __init__(self, path: Path) -> None:
@@ -579,6 +617,7 @@ class Library(QObject):
                     subtitle=raw.get("subtitle", ""),
                     song_ids=[sid for sid in raw.get("songs", []) if sid in self.songs],
                     share_id=str(raw.get("share_id") or ""),
+                    follow=read_follow(raw.get("follow")),
                 ))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             backup = self.path.with_name(f"library.broken-{int(time.time())}.json")
@@ -643,7 +682,8 @@ class Library(QObject):
             },
             "categories": [
                 {"id": c.id, "title": c.title, "subtitle": c.subtitle, "songs": c.song_ids,
-                 **({"share_id": c.share_id} if c.share_id else {})}
+                 **({"share_id": c.share_id} if c.share_id else {}),
+                 **({"follow": follow_data(c.follow)} if c.follow else {})}
                 for c in self.categories
             ],
         }
@@ -753,6 +793,29 @@ class Library(QObject):
         for category_id in added:
             self.categorySongsChanged.emit(category_id)
         return added
+
+    def follow(self, category_id: str, list_id: str, title: str = "",
+               seen: list[str] | None = None) -> None:
+        """Add the songs that show up in this playlist from now on. seen: the videos that count
+        as already there (None: whatever it has when it's first read)."""
+        category = self.category(category_id)
+        if category is None:
+            return
+        category.follow = Follow(list_id=list_id, title=title,
+                                 seen=None if seen is None else list(dict.fromkeys(seen)))
+        self.save()
+        self.followChanged.emit(category_id)
+
+    def unfollow(self, category_id: str) -> None:
+        category = self.category(category_id)
+        if category is None or category.follow is None:
+            return
+        category.follow = None
+        self.save()
+        self.followChanged.emit(category_id)
+
+    def followed(self) -> list[Category]:
+        return [category for category in self.categories if category.follow is not None]
 
     def category_by_share(self, share_id: str) -> Category | None:
         return next((c for c in self.categories if share_id and c.share_id == share_id), None)
@@ -1478,6 +1541,21 @@ def add_save_actions(menu: QMenu, ctx: Ctx, category_id: str):
     if not ctx.cache.enabled and any(ctx.cache.has(video_id) for video_id in videos):
         unsave = menu.addAction("Delete saved copies")
     return save, unsave
+
+
+def add_follow_actions(menu: QMenu, ctx: Ctx, category_id: str) -> dict:
+    """For a category that follows a playlist: "Check for new songs" and "Stop following";
+    for the rest, "Follow a YouTube playlist…". Returns {action: what it does}."""
+    category = ctx.library.category(category_id)
+    actions = {}
+    if category is not None and category.follow is not None:
+        check = menu.addAction("Check for new songs")
+        check.setEnabled(not ctx.follower.busy(category_id))
+        actions[check] = "check"
+        actions[menu.addAction("Stop following the playlist")] = "unfollow"
+    else:
+        actions[menu.addAction("Follow a YouTube playlist…")] = "follow"
+    return actions
 
 
 def song_links(library: Library, category: Category) -> str:
@@ -4857,6 +4935,12 @@ def draw_glyph(painter: QPainter, kind: str, center: QPointF, color: QColor,
                                 Qt.PenJoinStyle.RoundJoin))
             tip_y, wing_y = (-3.5, 3.0) if kind == "expand" else (3.5, -3.0)
             painter.drawPolyline([QPointF(-6.0, wing_y), QPointF(0.0, tip_y), QPointF(6.0, wing_y)])
+        elif kind == "refresh":  # a circling arrow: check for new songs
+            painter.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(QRectF(-5.6, -5.6, 11.2, 11.2), 60 * 16, 290 * 16)
+            painter.drawPolyline([QPointF(3.4, 2.8), QPointF(5.5, 1.0), QPointF(6.9, 3.4)])
         elif kind == "download":
             painter.setPen(QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                                 Qt.PenJoinStyle.RoundJoin))
@@ -6021,10 +6105,13 @@ class CategoryCard(QFrame):
         share = menu.addAction("Share or export…")
         share.setEnabled(bool(category and category.song_ids))
         save, unsave = add_save_actions(menu, self.ctx, self.category_id)
+        follow = add_follow_actions(menu, self.ctx, self.category_id)
         menu.addSeparator()
         delete = menu.addAction("Delete category…")
         chosen = menu.exec(self.mapToGlobal(pos))
-        if chosen == rename:
+        if chosen in follow and self.ctx.window is not None:
+            self.ctx.window.follow_action(self.category_id, follow[chosen])
+        elif chosen == rename:
             self.title.begin()
         elif chosen is not None and chosen in (save, unsave) and self.ctx.window is not None:
             self.ctx.window.save_category(self.category_id, keep=chosen == save)
@@ -6666,6 +6753,12 @@ class PlaylistSheet(Sheet):
         self.new_check.setChecked(not any(check.isChecked() for check in self.checks))
         self.new_check.toggled.connect(lambda _on: self._validate())
         self.update_check.toggled.connect(lambda _on: self._validate())
+        self.follow_check = CheckRow("", "Keep adding new songs",
+                                     "Songs added to the playlist later come in too")
+        self.follow_check.setChecked(bool(ctx.settings.get("follow_imports", False)))
+        self.follow_check.hide()  # for YouTube playlists only
+        second.addSpacing(z(6))
+        second.addWidget(self.follow_check)
 
         self.body.addWidget(self.step1)
         self.body.addWidget(self.step2)
@@ -6862,6 +6955,8 @@ class PlaylistSheet(Sheet):
         library_mode = step == 2 and self.is_library
         for widget in (self.new_check, self.name_input, self.picker, self.picker_label, self.intro):
             widget.setVisible(not library_mode)
+        self.follow_check.setVisible(step == 2 and isinstance(self.result, PlaylistJob)
+                                     and not follow_problem(self.result.list_id))
         self.library_note.setVisible(library_mode)
         if step == 2 and not library_mode:
             match = self.match
@@ -6897,6 +6992,48 @@ class PlaylistSheet(Sheet):
             self._show_step(1)
         else:
             self.cancelled.emit()
+
+
+class FollowSheet(Sheet):
+    """Follow a YouTube playlist: the songs that show up in it are added to a category."""
+
+    submitted = Signal(str, bool)  # playlist id, add the songs it has now too
+    HINT = "A public or unlisted playlist, from YouTube or YouTube Music."
+
+    def __init__(self, ctx: Ctx, category_id: str) -> None:
+        super().__init__("Follow a playlist", primary="Follow")
+        category = ctx.library.category(category_id)
+        name = category.title if category is not None else "this category"
+        intro = plain_label(f"Songs added to the playlist come into “{name}” each time Tapedeck "
+                            "starts, and whenever you check. Songs removed from the playlist stay.",
+                            "SheetText", make_font(13))
+        intro.setWordWrap(True)
+        box, self.link_input, self.link_hint = make_field(
+            "Playlist link", "https://www.youtube.com/playlist?list=…", hint=self.HINT)
+        self.now_check = CheckRow("", "Add the songs it has now too", "Otherwise only songs added from now on")
+        for widget in (intro, box, self.now_check):
+            self.body.addWidget(widget)
+        self.link_input.textChanged.connect(lambda _text: self._validate())
+        self._validate()
+
+    def focus_target(self) -> QWidget:
+        return self.link_input
+
+    def list_id(self) -> str:
+        found = parse_playlist(self.link_input.text())
+        return found[0] if found else ""
+
+    def _validate(self) -> None:
+        text, list_id = self.link_input.text().strip(), self.list_id()
+        problem = follow_problem(list_id) if list_id else (
+            "That isn't a link to a YouTube playlist." if text else "")
+        self.link_hint.setText(problem or self.HINT)
+        set_flag(self.link_hint, "error", bool(problem))
+        self.primary.setEnabled(bool(list_id) and not problem)
+
+    def on_primary(self) -> None:
+        if self.primary.isEnabled():
+            self.submitted.emit(self.list_id(), self.now_check.isChecked())
 
 
 class ShareSheet(Sheet):
@@ -7698,6 +7835,8 @@ class CategoryPage(QWidget):
         heading.addSpacing(z(4))
         heading.addWidget(self.meta)
         header.addLayout(heading, 1)
+        self.check_button = GlyphButton("refresh", size=44, radius=13, variant="outline")
+        header.addWidget(self.check_button, 0, Qt.AlignmentFlag.AlignBottom)
         self.save_button = GlyphButton("download", size=44, radius=13, variant="outline")
         self.save_button.setToolTip("Save these songs for instant play")
         header.addWidget(self.save_button, 0, Qt.AlignmentFlag.AlignBottom)
@@ -7729,8 +7868,28 @@ class CategoryPage(QWidget):
             lambda: ctx.window.open_share(category_id) if ctx.window is not None else None)
         self.save_button.clicked.connect(
             lambda: ctx.window.save_category(category_id) if ctx.window is not None else None)
+        self.check_button.clicked.connect(
+            lambda: ctx.window.check_playlists(category_id) if ctx.window is not None else None)
+        ctx.library.followChanged.connect(self.sync_check)
+        ctx.follower.busyChanged.connect(self.sync_check)
         self.refresh_heading()
         self.sync()
+        self.sync_check()
+
+    def sync_check(self, *_args) -> None:
+        category = self.ctx.library.category(self.category_id)
+        follow = category.follow if category is not None else None
+        self.check_button.setVisible(follow is not None)
+        self._update_meta()
+        if follow is None:
+            return
+        busy = self.ctx.follower.busy(self.category_id)
+        self.check_button.setEnabled(not busy)
+        name = f"“{follow.title}”" if follow.title else "its playlist"
+        tip = "Checking…" if busy else f"Check {name} for new songs"
+        if follow.problem and not busy:
+            tip += f"\nThe last check didn't work: {follow.problem}"
+        self.check_button.setToolTip(tip)
 
     def refresh_heading(self) -> None:
         category = self.ctx.library.category(self.category_id)
@@ -7754,8 +7913,13 @@ class CategoryPage(QWidget):
 
     def _update_meta(self) -> None:
         category = self.ctx.library.category(self.category_id)
-        if category is not None:
-            self.meta.setText(songs_summary(self.ctx.library, category))
+        if category is None:
+            return
+        meta = songs_summary(self.ctx.library, category)
+        follow = category.follow
+        if follow is not None:
+            meta += f" · follows “{follow.title}”" if follow.title else " · follows a playlist"
+        self.meta.setText(meta)
 
     def song_changed(self, song_id: str) -> None:
         row = self.list.row_for(song_id)
@@ -7976,6 +8140,11 @@ class SideBar(QFrame):
         top.addWidget(plain_label("tapedeck", "Wordmark",
                                   make_font(22, QFont.Weight.Bold, tracking=-0.6)))
         top.addStretch(1)
+        self.check_button = GlyphButton("refresh", size=30, radius=9, variant="bare")
+        self.check_button.setToolTip("Check followed playlists for new songs")
+        self.check_button.clicked.connect(
+            lambda: ctx.window.check_playlists() if ctx.window is not None else None)
+        top.addWidget(self.check_button)
         self.phone_button = GlyphButton("phone", size=30, radius=9, variant="bare")
         self.phone_button.setToolTip("Copy to your phone")
         self.phone_button.clicked.connect(
@@ -7987,6 +8156,10 @@ class SideBar(QFrame):
             lambda: ctx.window.open_settings() if ctx.window is not None else None)
         top.addWidget(self.settings_button)
         column.addLayout(top)
+        ctx.library.followChanged.connect(self.sync_check)
+        ctx.library.categoriesChanged.connect(self.sync_check)
+        ctx.follower.busyChanged.connect(self.sync_check)
+        self.sync_check()
         column.addSpacing(z(22))
         self.all_tab = SideTab("", "All categories")
         self.all_tab.clicked.connect(lambda _checked=False: self._clicked(""))
@@ -8063,6 +8236,10 @@ class SideBar(QFrame):
         self.set_current(key)
         self.selected.emit(key)
 
+    def sync_check(self, *_args) -> None:
+        self.check_button.setVisible(bool(self.ctx.library.followed()))
+        self.check_button.setEnabled(not self.ctx.follower.busy())
+
     def _tab_menu(self, tab: SideTab, pos: QPoint) -> None:
         window = self.ctx.window
         category = self.ctx.library.category(tab.key)
@@ -8071,12 +8248,15 @@ class SideBar(QFrame):
         share = menu.addAction("Share or export…")
         share.setEnabled(bool(category and category.song_ids))
         save, unsave = add_save_actions(menu, self.ctx, tab.key)
+        follow = add_follow_actions(menu, self.ctx, tab.key)
         menu.addSeparator()
         delete = menu.addAction("Delete category…")
         chosen = menu.exec(tab.mapToGlobal(pos))
         if window is None:
             return
-        if chosen is not None and chosen in (save, unsave):
+        if chosen in follow:
+            window.follow_action(tab.key, follow[chosen])
+        elif chosen is not None and chosen in (save, unsave):
             window.save_category(tab.key, keep=chosen == save)
         elif chosen == rename:
             window.rename_category(tab.key)
@@ -8555,6 +8735,9 @@ class MainWindow(QMainWindow):
         self._close_after_move = False
         self._save_warned = -1e9
         ctx.library.saveFailed.connect(self._save_failed)
+        self._follow_round = {"quiet": True, "added": {}, "problems": {}, "one": ""}
+        ctx.follower.checked.connect(self._playlist_checked)
+        ctx.follower.finished.connect(self._playlists_checked)
         self._theme_timer = QTimer(self)  # the system's colors changed: follow them, once
         self._theme_timer.setSingleShot(True)
         self._theme_timer.setInterval(400)
@@ -9217,13 +9400,93 @@ class MainWindow(QMainWindow):
                 targets.insert(0, created.id)
             added = library.import_songs(source.entries, targets)
             overlay.dismiss()
-            self.toast.show_message(import_summary(library, added, len(source.entries),
-                                                   source.unavailable, created))
+            summary = import_summary(library, added, len(source.entries), source.unavailable, created)
+            if isinstance(source, PlaylistJob) and sheet.follow_check.isVisible():
+                following = sheet.follow_check.isChecked()
+                self.ctx.settings.set("follow_imports", following)
+                if following:
+                    seen = [entry["video_id"] for entry in source.entries]
+                    for category_id in targets:
+                        library.follow(category_id, source.list_id, source.title, seen=seen)
+                    summary += " Songs added to the playlist later come in too."
+            self.toast.show_message(summary)
             if created is not None:
                 self.show_page(created.id)
             self._fill_in(source.entries)
 
         sheet.submitted.connect(import_songs)
+
+    # Followed playlists
+    def check_playlists(self, category_id: str = "", quiet: bool = False) -> None:
+        """Check one category's playlist, or every followed one. quiet: say only what changed."""
+        follower = self.ctx.follower
+        if not follower.busy():  # a new round
+            self._follow_round = {"quiet": quiet, "added": {}, "problems": {}, "one": category_id}
+        elif not quiet:
+            self._follow_round["quiet"] = False
+            self._follow_round["one"] = ""
+        follower.check([category_id] if category_id else None)
+
+    def _playlist_checked(self, category_id: str, added: int, entries: list, problem: str) -> None:
+        round_ = self._follow_round
+        if problem:
+            round_["problems"][category_id] = problem
+        elif added:
+            round_["added"][category_id] = added
+        if entries:
+            self._fill_in(entries)  # saved as usual, details looked up
+            video_ids = [entry["video_id"] for entry in entries]
+            settings = self.ctx.settings
+            if settings.get("add_audio", True):  # like Add song: kept even with saving off
+                self.ctx.cache.pin(video_ids)
+            if settings.get("add_video", False):
+                for video_id in video_ids:
+                    self.ctx.videos.download(video_id, settings.get("video_quality", "720") or "720",
+                                             settings.get("video_format", "mp4") or "mp4")
+
+    def _playlists_checked(self) -> None:
+        round_, library = self._follow_round, self.ctx.library
+
+        def name(category_id: str) -> str:
+            category = library.category(category_id)
+            return f"“{category.title}”" if category is not None else "a deleted category"
+
+        added, problems = round_["added"], round_["problems"]
+        parts = []
+        if added:
+            total = sum(added.values())
+            where = ", ".join(f"{count} to {name(cid)}" for cid, count in added.items())
+            parts.append(f"Added {song_count(total)} from followed playlists: {where}."
+                         if len(added) > 1 else f"Added {song_count(total)} to {name(next(iter(added)))}.")
+        elif not round_["quiet"] and not problems:
+            parts.append(f"No new songs in {name(round_['one'])}." if round_["one"]
+                         else "No new songs in your followed playlists.")
+        if problems:
+            cid, why = next(iter(problems.items()))
+            more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+            parts.append(f"Couldn't check the playlist of {name(cid)}{more}: {why}")
+        if parts:
+            self.toast.show_message(" ".join(parts))
+
+    def follow_action(self, category_id: str, action: str) -> None:
+        if action == "check":
+            self.check_playlists(category_id)
+        elif action == "unfollow":
+            self.ctx.library.unfollow(category_id)
+            self.toast.show_message("Stopped following the playlist. Its songs stay.")
+        elif action == "follow":
+            self.open_follow(category_id)
+
+    def open_follow(self, category_id: str) -> None:
+        sheet = FollowSheet(self.ctx, category_id)
+        overlay = self._open_sheet(sheet)
+
+        def follow(list_id: str, add_now: bool) -> None:
+            self.ctx.library.follow(category_id, list_id, seen=[] if add_now else None)
+            overlay.dismiss()
+            self.check_playlists(category_id, quiet=not add_now)  # notes what it has now
+
+        sheet.submitted.connect(follow)
 
     def _fill_in(self, entries: list[dict]) -> None:
         """Save imported songs for instant play, and look up the details a source lacked."""
@@ -9278,6 +9541,7 @@ class MainWindow(QMainWindow):
             self._close_after_move = True
             self.notify("Moving your saved songs: Tapedeck closes when that's done.")
             return
+        self.ctx.follower.stop()
         self.ctx.player.shutdown()
         self.ctx.library.flush()
         if _newpipe_service is not None:
@@ -9758,9 +10022,96 @@ class Ctx:
         self.cache = AudioCache(songs_folder(self.settings), self.settings)
         self.videos = VideoStore(self.cache.folder / "videos")
         self.player = Player(self.library, SongEngine(self.cache, self.settings))
+        self.follower = PlaylistFollower(self.library)
         self.library.videosForgotten.connect(self.cache.forget)
         self.library.videosForgotten.connect(self.videos.forget)
         self.window: MainWindow | None = None
+
+
+class PlaylistFollower(QObject):
+    """Adds the songs that show up in followed YouTube playlists to their categories, one
+    playlist at a time: when Tapedeck starts, and when asked. Only songs never seen in the
+    playlist before come in, so a song taken out of the category stays out, and songs taken
+    out of the playlist stay in Tapedeck."""
+
+    checked = Signal(str, int, list, str)  # category id, songs added, their entries, problem
+    finished = Signal()                    # nothing left to check
+    busyChanged = Signal()
+
+    def __init__(self, library: Library, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.library = library
+        self.queue: list[str] = []
+        self.current = ""
+        self._job: PlaylistJob | None = None
+
+    def check(self, category_ids: list[str] | None = None) -> None:
+        """Check these categories' playlists (every followed one by default)."""
+        ids = category_ids if category_ids is not None else [c.id for c in self.library.followed()]
+        for category_id in ids:
+            if category_id != self.current and category_id not in self.queue:
+                self.queue.append(category_id)
+        self.busyChanged.emit()
+        self._next()
+
+    def busy(self, category_id: str = "") -> bool:
+        if category_id:
+            return category_id == self.current or category_id in self.queue
+        return bool(self.current or self.queue)
+
+    def stop(self) -> None:
+        self.queue.clear()
+        job, self._job = self._job, None
+        if job is not None:
+            job.cancel()
+        self.current = ""
+
+    def _next(self) -> None:
+        if self._job is not None:
+            return
+        while self.queue:
+            category = self.library.category(self.queue.pop(0))
+            if category is None or category.follow is None:
+                continue
+            self.current = category.id
+            job = PlaylistJob(category.follow.list_id, parent=self)
+            job.done.connect(self._done)
+            self._job = job
+            log.info("Checking the playlist of “%s” for new songs", category.title)
+            job.start()
+            return
+        self.current = ""
+        self.busyChanged.emit()
+        self.finished.emit()
+
+    def _done(self, job: PlaylistJob) -> None:
+        if job is not self._job:
+            return
+        self._job = None
+        category_id, self.current = self.current, ""
+        category = self.library.category(category_id)
+        follow = category.follow if category is not None else None
+        added, entries, problem = 0, [], ""
+        if follow is not None:
+            follow.checked = time.time()
+            if job.error and not job.entries:
+                problem = follow.problem = job.error
+                self.library.save()
+            else:
+                follow.problem = ""
+                follow.title = job.title or follow.title
+                if follow.seen is not None:  # the first look only notes what's there
+                    seen = set(follow.seen)
+                    entries = [entry for entry in job.entries if entry["video_id"] not in seen]
+                follow.seen = list(dict.fromkeys([*(follow.seen or []),
+                                                  *(entry["video_id"] for entry in job.entries)]))
+                if entries:
+                    added = self.library.import_songs(entries, [category_id]).get(category_id, 0)
+                else:
+                    self.library.save()
+        job.deleteLater()
+        self.checked.emit(category_id, added, entries, problem)
+        self._next()
 
 
 class YtDlpUpdater(QObject):
@@ -9929,6 +10280,7 @@ def main() -> int:
     window.show()
     ctx.player.engine.warm_up()  # mpv waits in the background, ready to play
     QTimer.singleShot(2500, lambda: ctx.cache.want_library(ctx.library))
+    QTimer.singleShot(4000, lambda: window.check_playlists(quiet=True))  # followed playlists
     return app.exec()
 
 

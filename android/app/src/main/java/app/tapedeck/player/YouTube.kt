@@ -16,6 +16,7 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 /** YouTube through NewPipeExtractor, which solves YouTube's JavaScript checks in-app. */
 object YouTube {
@@ -30,6 +31,7 @@ object YouTube {
     private class Found(val url: String, val at: Long)
 
     private val found = ConcurrentHashMap<String, Found>()
+    private val foundVideos = ConcurrentHashMap<String, Found>()
 
     /** Audio for songs saved from YouTube: "auto", "opus" or "aac", and "best", "medium" or "small". */
     @Volatile
@@ -44,6 +46,7 @@ object YouTube {
 
     fun forgetAll() {
         found.clear()
+        foundVideos.clear()
     }
 
     private fun kbps(stream: AudioStream): Int {
@@ -109,14 +112,7 @@ object YouTube {
             val fresh = System.currentTimeMillis() - it.at < STREAM_LIFETIME_MS
             if (fresh && (itag == null || itagOf(it.url) == itag)) return it.url
         }
-        start()
-        val info = try {
-            StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
-        } catch (e: Exception) {
-            if (isAgeRestricted(e)) throw AgeRestricted()
-            if (e is IOException) throw e
-            throw IOException(e.message ?: "YouTube wouldn't play this song", e)
-        }
+        val info = streamInfo(videoId)
         val streams = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.isUrl }
         val chosen = if (itag != null) {
             streams.firstOrNull { itagOf(it.content) == itag } ?: throw FormatGone("That format of the song is gone")
@@ -127,9 +123,54 @@ object YouTube {
         return chosen.content
     }
 
+    private fun streamInfo(videoId: String): StreamInfo {
+        start()
+        return try {
+            StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
+        } catch (e: Exception) {
+            if (isAgeRestricted(e)) throw AgeRestricted()
+            if (e is IOException) throw e
+            throw IOException(e.message ?: "YouTube wouldn't play this song", e)
+        }
+    }
+
+    // H.264 in MP4: every phone decodes it in hardware, which spares the battery.
+    private val AVC_ITAGS = setOf("160", "133", "134", "135", "136", "137", "298", "299")
+
+    private fun heightOf(stream: VideoStream): Int =
+        Regex("(\\d+)").find(stream.resolution.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    /** The tallest video at or under the height (H.264 first), or else the smallest there is. */
+    private fun pickVideo(streams: List<VideoStream>, maxHeight: Int): VideoStream? {
+        val fits = streams.filter { heightOf(it) in 1..maxHeight }
+        return fits.filter { itagOf(it.content) in AVC_ITAGS }.ifEmpty { fits }.maxByOrNull { heightOf(it) }
+            ?: streams.filter { heightOf(it) > 0 }.minByOrNull { heightOf(it) }
+    }
+
+    /**
+     * A song's video, without sound (the song's own audio plays alongside it), on a background
+     * thread. With [itag], exactly that format, so a partly saved copy is finished with the same bytes.
+     */
+    fun videoUrl(videoId: String, itag: String? = null, maxHeight: Int = 720): String {
+        foundVideos[videoId]?.let {
+            val fresh = System.currentTimeMillis() - it.at < STREAM_LIFETIME_MS
+            if (fresh && (itag == null || itagOf(it.url) == itag)) return it.url
+        }
+        val info = streamInfo(videoId)
+        val streams = info.videoOnlyStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.isUrl }
+        val chosen = if (itag != null) {
+            streams.firstOrNull { itagOf(it.content) == itag } ?: throw FormatGone("That format of the video is gone")
+        } else {
+            pickVideo(streams, maxHeight) ?: throw IOException("YouTube didn't offer this video")
+        }
+        foundVideos[videoId] = Found(chosen.content, System.currentTimeMillis())
+        return chosen.content
+    }
+
     /** After a playback error, look the song up fresh next time. */
     fun forget(videoId: String) {
         found.remove(videoId)
+        foundVideos.remove(videoId)
     }
 
     /** Streams meant for YouTube's website expect the website's headers. */

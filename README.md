@@ -201,6 +201,26 @@ The phone app can't sign in (its YouTube engine has no accounts), and it doesn't
 need to: age-restricted songs saved on your computer reach the phone through
 Copy to your phone, and then play from the phone's own copy, offline.
 
+## Following playlists
+
+A category can follow a YouTube playlist: songs added to the playlist are added
+to the category. That makes YouTube your quickest way to add songs, from any
+device: add a song to the playlist in the YouTube app, and Tapedeck picks it up.
+
+- To follow one, tick **Keep adding new songs** when you import a playlist, or
+  choose **Follow a YouTube playlist…** from a category's menu (right-click it).
+- Tapedeck checks every followed playlist each time it starts. To check
+  sooner, use the circling-arrow button at the top of the sidebar (all of
+  them) or on a category's page (just that one). It tells you what came in.
+- Only songs Tapedeck hasn't seen in the playlist before are added, at the top
+  of the category, and saved like songs you add yourself. Songs removed from
+  the playlist stay in Tapedeck, and a song you remove from the category
+  doesn't come back.
+- Public and unlisted playlists work as they are; private ones (such as
+  Watch later) need yt-dlp signed in. Mixes can't be followed, since YouTube
+  makes a new one each time.
+- **Stop following the playlist**, in the category's menu, keeps its songs.
+
 ## Importing playlists
 
 Public and unlisted playlists work, including YouTube Music playlists and
@@ -240,10 +260,10 @@ open its **Actions** tab, choose **Windows build** and click **Run workflow**.
 After about ten minutes, download **Tapedeck-windows** from the run's
 Artifacts. It contains:
 
-- `Tapedeck-1.0.0-windows-setup.exe`, an installer that needs no admin rights
-- `Tapedeck-1.0.0-windows-portable.zip`, which runs from any folder
+- `Tapedeck-1.1.0-windows-setup.exe`, an installer that needs no admin rights
+- `Tapedeck-1.1.0-windows-portable.zip`, which runs from any folder
 
-Pushing a tag such as `v1.0.0` builds the same files (and the Android app) and
+Pushing a tag such as `v1.1.0` builds the same files (and the Android app) and
 attaches them to that release, which makes them easy to share.
 
 **On a Windows PC.** Install Python 3.11 or newer, plus Inno Setup 6 if you
@@ -309,6 +329,20 @@ start instantly and work offline, and the rest stream.
 - If saving ever seems stuck, open Settings and tap **Copy saving details**. It
   lists what's saving, what it's waiting for, and any errors, ready to paste
   wherever you're asking for help.
+
+### Videos
+
+Videos can be saved on the phone too: **Download the video** in a song's menu,
+or **Download all videos** in a category's menu. Tap the player bar at the
+bottom to open the playing song's screen: a saved video plays there, in step
+with the song, and if it isn't saved yet there's a button to download it.
+
+- Choose the quality in Settings (360p to 1080p). A 4-minute video is about
+  50 MB at 720p.
+- Videos come from YouTube, over Wi-Fi unless saving may use mobile data, and
+  are kept with the songs (in the place chosen in Settings).
+- The picture is only decoded while you're watching, so playing in the
+  background costs no more battery than before.
 
 ### Settings
 

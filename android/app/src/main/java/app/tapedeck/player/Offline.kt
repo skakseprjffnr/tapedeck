@@ -38,6 +38,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /** What the saving progress bar shows. */
+/** The videos asked for: the saved ones, how far along the rest are, and why any failed. */
+data class VideoStatus(
+    val saved: Set<String> = emptySet(),
+    val progress: Map<String, Float> = emptyMap(),  // 0 to 1, for videos on their way
+    val failed: Map<String, String> = emptyMap(),
+)
+
 data class SaveStatus(
     val saved: Int = 0,
     val total: Int = 0,
@@ -139,6 +146,58 @@ object Offline {
     /** Songs saved by hand: kept, and saved even with automatic saving off. */
     private val _pinned = MutableStateFlow<Set<String>>(emptySet())
     val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()
+
+    // Videos: each is a download of its own next to the song's audio, in the same store, so the
+    // same saving rules, storage place and Clear cache apply. Saved only when asked for, from
+    // YouTube, without sound: the song's audio plays alongside it.
+    private const val VIDEO = "video:"
+    private val _videos = MutableStateFlow(VideoStatus())
+    val videos: StateFlow<VideoStatus> = _videos.asStateFlow()
+    private val _wantedVideos = MutableStateFlow<Set<String>>(emptySet())
+    private val videoProblems = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var videoHeight = 720
+
+    fun isVideo(downloadId: String) = downloadId.startsWith(VIDEO)
+
+    fun videoLink(videoId: String) = "https://www.youtube.com/watch?v=$videoId&tapedeck=video"
+
+    /** Whether this song's video is saved, so it can play alongside the audio. Any thread. */
+    fun hasVideo(videoId: String) = videoId in _videos.value.saved
+
+    fun videoQuality(context: Context): String = preferences(context).getString("video_quality", "720") ?: "720"
+
+    /** Videos saved from now on use it; saved ones keep theirs. */
+    fun setVideoQuality(context: Context, quality: String) {
+        preferences(context).edit().putString("video_quality", quality).apply()
+        videoHeight = quality.toIntOrNull() ?: 720
+    }
+
+    fun downloadVideos(context: Context, videoIds: Collection<String>) {
+        val app = context.applicationContext
+        setWantedVideos(_wantedVideos.value + videoIds)
+        for (id in videoIds) {
+            videoProblems.remove(id)
+            send { DownloadService.sendAddDownload(app, SongDownloadService::class.java, request(VIDEO + id), false) }
+        }
+        send { DownloadService.sendResumeDownloads(app, SongDownloadService::class.java, false) }
+        refresh()
+    }
+
+    fun deleteVideos(context: Context, videoIds: Collection<String>) {
+        val app = context.applicationContext
+        setWantedVideos(_wantedVideos.value - videoIds.toSet())
+        for (id in videoIds) {
+            send { DownloadService.sendRemoveDownload(app, SongDownloadService::class.java, VIDEO + id, false) }
+        }
+        refresh()
+    }
+
+    private fun setWantedVideos(next: Set<String>) {
+        _wantedVideos.value = next
+        preferencesInstance?.edit()?.putStringSet("videos", next)?.apply()
+    }
 
     private fun setPinned(next: Set<String>) {
         _pinned.value = next
@@ -285,6 +344,7 @@ object Offline {
         val uri = spec.uri
         val videoId = uri.getQueryParameter("v")
         if (uri.host != "www.youtube.com" || videoId == null) return spec
+        if (uri.getQueryParameter("tapedeck") == "video") return resolveVideo(spec, videoId)
         // Part of the song may be stored already: the rest has to come from the same place.
         val resuming = spec.position > 0
         val before = if (resuming) originOf(videoId) else null
@@ -302,6 +362,21 @@ object Offline {
             startOver(videoId)
         }
         if (!resuming) setOrigin(videoId, "yt:" + (YouTube.itagOf(url) ?: "?"))
+        return spec.withUri(Uri.parse(url)).withAdditionalHeaders(YouTube.streamHeaders(url))
+    }
+
+    /** A video comes from YouTube, and a partly saved one is finished in the format it began in. */
+    private fun resolveVideo(spec: DataSpec, videoId: String): DataSpec {
+        val id = VIDEO + videoId
+        val resuming = spec.position > 0
+        val before = if (resuming) originOf(id) else null
+        if (resuming && before == null) startOver(id)
+        val url = try {
+            YouTube.videoUrl(videoId, before?.removePrefix("yt:"), videoHeight)
+        } catch (e: YouTube.FormatGone) {
+            startOver(id)
+        }
+        if (!resuming) setOrigin(id, "yt:" + (YouTube.itagOf(url) ?: "?"))
         return spec.withUri(Uri.parse(url)).withAdditionalHeaders(YouTube.streamHeaders(url))
     }
 
@@ -338,7 +413,8 @@ object Offline {
         }
     }
 
-    private fun keyOf(id: String) = "https://www.youtube.com/watch?v=$id"
+    private fun keyOf(id: String) =
+        if (isVideo(id)) videoLink(id.removePrefix(VIDEO)) else "https://www.youtube.com/watch?v=$id"
 
     /**
      * After a scan: songs partly saved from YouTube start over from the computer, which sends
@@ -427,6 +503,8 @@ object Offline {
             preferencesInstance = it
             _ageRestricted.value = it.getStringSet("age_restricted", emptySet())?.toSet() ?: emptySet()
             _pinned.value = it.getStringSet("pinned", emptySet())?.toSet() ?: emptySet()
+            _wantedVideos.value = it.getStringSet("videos", emptySet())?.toSet() ?: emptySet()
+            videoHeight = it.getString("video_quality", "720")?.toIntOrNull() ?: 720
             YouTube.preferredFormat = it.getString("format", "auto") ?: "auto"
             YouTube.preferredQuality = it.getString("quality", "best") ?: "best"
         }
@@ -454,6 +532,26 @@ object Offline {
                 finalException: Exception?,
             ) {
                 val id = download.request.id
+                if (isVideo(id)) {  // videos come from YouTube alone, and never count as songs
+                    val song = id.removePrefix(VIDEO)
+                    if (download.state == Download.STATE_FAILED) {
+                        if (startingOver.remove(id)) {
+                            saveAgainFromStart(app, id)
+                        } else {
+                            videoProblems[song] = if (YouTube.isAgeRestricted(finalException)) {
+                                "Age-restricted: YouTube shows it only to a signed-in account"
+                            } else {
+                                finalException?.message ?: "It didn't download"
+                            }
+                        }
+                    } else if (download.state == Download.STATE_COMPLETED) {
+                        restarts.remove(id)
+                        clearOrigin(id)
+                        videoProblems.remove(song)
+                    }
+                    refresh()
+                    return
+                }
                 if (download.state == Download.STATE_FAILED && YouTube.isAgeRestricted(finalException)) {
                     // Only a signed-in account can get it from YouTube; the computer can send it.
                     fromComputer.remove(id)
@@ -517,6 +615,8 @@ object Offline {
         // Automatic saving keeps every song; otherwise only the ones saved by hand.
         val ids = if (enabled) library else library.intersect(_pinned.value)
         wanted = ids
+        val videos = _wantedVideos.value.intersect(library)  // a removed song's video goes too
+        if (videos.size != _wantedVideos.value.size) setWantedVideos(videos)
         val retry = retryFailed || firstSync
         firstSync = false
         if (retry) restarts.clear()  // songs that gave up get their fresh starts back
@@ -537,6 +637,12 @@ object Offline {
             }
             main.post {
                 for ((id, state) in known) {
+                    if (isVideo(id)) {  // kept while it's wanted and its song is in the library
+                        if (id.removePrefix(VIDEO) !in videos) {
+                            send { DownloadService.sendRemoveDownload(app, SongDownloadService::class.java, id, false) }
+                        }
+                        continue
+                    }
                     // Gone from the library, or (with automatic saving off) not saved by hand and
                     // not finished: stop it. Songs already saved stay.
                     val unwanted = id !in ids && state != Download.STATE_COMPLETED
@@ -553,6 +659,12 @@ object Offline {
                         val state = known[id]
                         if (state == null || (retry && state == Download.STATE_FAILED)) {
                             send { DownloadService.sendAddDownload(app, SongDownloadService::class.java, request(id), false) }
+                        }
+                    }
+                    for (song in videos) {
+                        val state = known[VIDEO + song]
+                        if (state == null || (retry && state == Download.STATE_FAILED)) {
+                            send { DownloadService.sendAddDownload(app, SongDownloadService::class.java, request(VIDEO + song), false) }
                         }
                     }
                     // The download manager starts out paused, and only the saving service resumes
@@ -652,6 +764,18 @@ object Offline {
                 }
             }
             _saved.value = savedIds
+            val savedVideos = HashSet<String>()
+            val videoProgress = HashMap<String, Float>()
+            val videoFailed = HashMap<String, String>()
+            for (song in _wantedVideos.value) {
+                val download = all[VIDEO + song] ?: continue
+                when (download.state) {
+                    Download.STATE_COMPLETED -> savedVideos.add(song)
+                    Download.STATE_FAILED -> videoFailed[song] = videoProblems[song] ?: "It didn't download"
+                    else -> videoProgress[song] = download.percentDownloaded.coerceIn(0f, 100f) / 100f
+                }
+            }
+            _videos.value = VideoStatus(savedVideos, videoProgress, videoFailed)
             _status.value = SaveStatus(
                 saved = done,
                 total = ids.size,
@@ -730,7 +854,11 @@ object Offline {
         val editor = prefs.edit().putBoolean("save", resave)
         for (key in prefs.all.keys) if (key.startsWith("origin_")) editor.remove(key)
         editor.apply()
-        if (!resave) setPinned(emptySet())
+        if (!resave) {
+            setPinned(emptySet())
+            setWantedVideos(emptySet())  // videos are only saved when asked for: asked again
+        }
+        videoProblems.clear()
         library = categories
         origins.clear()
         restarts.clear()

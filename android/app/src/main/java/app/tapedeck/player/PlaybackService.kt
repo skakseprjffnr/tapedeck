@@ -13,6 +13,9 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -52,8 +55,21 @@ class PlaybackService : MediaSessionService() {
             .setTargetBufferBytes(32 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)  // the 32 MB cap wins over the 10 minutes
             .build()
+        // A song whose video is saved plays it alongside the audio: two cuts of the same YouTube
+        // upload, so they share one timeline. The picture is decoded only while the video screen
+        // shows it (it turns the video track on and off).
+        val songs = DefaultMediaSourceFactory(cached)
+        val pictures = ProgressiveMediaSource.Factory(cached)
+        val sources = object : MediaSource.Factory by songs {
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val audio = songs.createMediaSource(mediaItem)
+                val id = mediaItem.mediaId
+                if (!Offline.hasVideo(id)) return audio
+                return MergingMediaSource(audio, pictures.createMediaSource(MediaItem.fromUri(Offline.videoLink(id))))
+            }
+        }
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cached))
+            .setMediaSourceFactory(sources)
             .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -65,6 +81,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)  // pause when headphones are unplugged
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        player.trackSelectionParameters = withoutVideo(player)
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 // Skip a song YouTube won't play, but don't race through the whole queue offline.
@@ -93,6 +110,11 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
+    companion object {
+        fun withoutVideo(player: Player) =
+            player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
@@ -109,6 +131,13 @@ class PlaybackService : MediaSessionService() {
 
     /** Songs arrive from the app's screen; rebuild their address from the id the screen sent. */
     private object SessionCallback : MediaSession.Callback {
+        // The app went away with the video screen open: stop decoding the picture.
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            if (controller.uid == android.os.Process.myUid()) {
+                session.player.trackSelectionParameters = withoutVideo(session.player)
+            }
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
