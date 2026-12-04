@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,6 +64,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -126,6 +128,7 @@ private sealed interface Screen {
     data object Import : Screen
     data object Settings : Screen
     data class Playing(val back: Screen) : Screen
+    data class Add(val text: String, val into: String? = null) : Screen  // links to add, and where
 }
 
 /** The computer's presets, in the same order. */
@@ -186,14 +189,14 @@ fun MovingScreen() {
     }
 }
 
-/** Restarts Tapedeck (for moving saved songs, which can't happen while they're open). */
+/** Restarts BPB (for moving saved songs, which can't happen while they're open). */
 private fun restartApp(context: Context) {
     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
     context.startActivity(Intent.makeRestartActivityTask(launch.component))
     Runtime.getRuntime().exit(0)
 }
 
-/** Android's page for Tapedeck, which shows the storage its saved songs use. */
+/** Android's page for BPB, which shows the storage its saved songs use. */
 private fun openAppStorage(context: Context) {
     val intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
         android.net.Uri.parse("package:${context.packageName}"))
@@ -201,7 +204,7 @@ private fun openAppStorage(context: Context) {
     runCatching { context.startActivity(intent) }
 }
 
-/** Tapedeck's page in the phone's notification settings. */
+/** BPB's page in the phone's notification settings. */
 private fun openNotificationSettings(context: Context) {
     val intent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
@@ -238,7 +241,7 @@ private fun playCategory(controller: MediaController?, category: Category, start
 }
 
 @Composable
-fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
+fun BPBApp(store: LibraryStore, controller: MediaController?, shared: String? = null, onShared: () -> Unit = {}) {
     val categories by store.categories.collectAsState()
     val accentHex by store.accent.collectAsState()
     val accent = remember(accentHex) { accentColor(accentHex) }
@@ -258,6 +261,12 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
         )
     }
     var screen by remember { mutableStateOf<Screen>(Screen.Library) }
+    LaunchedEffect(shared) {  // a link shared from the YouTube app
+        if (shared != null) {
+            screen = Screen.Add(shared)
+            onShared()
+        }
+    }
     val player = rememberPlayer(controller)
     val context = LocalContext.current
     val status by Offline.status.collectAsState()
@@ -309,6 +318,7 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
                             mobileData = mobileData,
                             onOpen = { screen = Screen.Open(it) },
                             onImport = { screen = Screen.Import },
+                            onAdd = { screen = Screen.Add("") },
                             onPlay = { category, shuffle -> playCategory(controller, category, null, shuffle) },
                             onSettings = { screen = Screen.Settings },
                             notificationsOn = notificationsOn,
@@ -351,6 +361,7 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
                                         Offline.unpin(context, songIds, store.categories.value)
                                     },
                                     store = store,
+                                    onAdd = { screen = Screen.Add("", category.id) },
                                     onBack = { screen = Screen.Library },
                                     onPlay = { index, shuffle -> playCategory(controller, category, index, shuffle) },
                                 )
@@ -362,7 +373,14 @@ fun TapedeckApp(store: LibraryStore, controller: MediaController?) {
                         }
                         Screen.Import -> {
                             BackHandler { screen = Screen.Library }
-                            ImportScreen(store = store, onDone = { screen = Screen.Library })
+                            ImportScreen(store = store, onDone = { screen = Screen.Library },
+                                onLinks = { links -> screen = Screen.Add(links) })
+                        }
+                        is Screen.Add -> {
+                            BackHandler { screen = Screen.Library }
+                            AddScreen(store, current.text, current.into, automatic = status.enabled, onDone = { into ->
+                                screen = if (into != null) Screen.Open(into) else Screen.Library
+                            })
                         }
                         Screen.Settings -> {
                             BackHandler { screen = Screen.Library }
@@ -422,6 +440,7 @@ private fun LibraryScreen(
     mobileData: Boolean,
     onOpen: (String) -> Unit,
     onImport: () -> Unit,
+    onAdd: () -> Unit,
     onPlay: (Category, Boolean) -> Unit,
     onSettings: () -> Unit,
     notificationsOn: Boolean,
@@ -434,9 +453,10 @@ private fun LibraryScreen(
         containerColor = Background,
         topBar = {
             TopAppBar(
-                title = { Text("tapedeck", fontWeight = FontWeight.Bold) },
+                title = { Text("BPB", fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = onImport) { Icon(Icons.Filled.Add, contentDescription = "Import") }
+                    IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, contentDescription = "Add songs") }
+                    IconButton(onClick = onImport) { Icon(Icons.Filled.Refresh, contentDescription = "Sync with your computer") }
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
@@ -452,13 +472,17 @@ private fun LibraryScreen(
                 Text("Nothing here yet", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Copy your playlists from Tapedeck on your computer: click the phone button at " +
-                        "the top of its sidebar, then scan the QR code it shows.",
+                    "Add songs from YouTube links (or share them from the YouTube app), or sync " +
+                        "with BPB on your computer: click the phone button at the top of its " +
+                        "sidebar, then scan the QR code it shows.",
                     color = Smoke,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = onImport) { Text("Import") }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = onAdd) { Text("Add songs") }
+                    OutlinedButton(onClick = onImport) { Text("Sync") }
+                }
             }
         } else {
             val total = remember(categories) { categories.flatMap { it.songs } }
@@ -511,7 +535,7 @@ private fun SavingPanel(
     ) {
         if (status.saved >= status.total) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(TapedeckIcons.DownloadDone, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Icon(BPBIcons.DownloadDone, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("All ${songCount(status.total)} are on this phone (${formatBytes(status.bytes)}) and play offline.",
                     color = Smoke, style = MaterialTheme.typography.bodySmall)
@@ -592,7 +616,7 @@ private fun CategoryCard(category: Category, onOpen: () -> Unit, onPlay: (Boolea
                 Text(summary(category.songs), color = Smoke, style = MaterialTheme.typography.bodySmall)
             }
             IconButton(onClick = { onPlay(true) }, enabled = category.songs.isNotEmpty()) {
-                Icon(TapedeckIcons.Shuffle, contentDescription = "Shuffle")
+                Icon(BPBIcons.Shuffle, contentDescription = "Shuffle")
             }
             FilledIconButton(onClick = { onPlay(false) }, enabled = category.songs.isNotEmpty()) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "Play")
@@ -614,6 +638,7 @@ private fun CategoryScreen(
     onSaveSongs: (List<String>) -> Unit,
     onUnsaveSongs: (List<String>) -> Unit,
     store: LibraryStore,
+    onAdd: () -> Unit,
     onBack: () -> Unit,
     onPlay: (Int?, Boolean) -> Unit,
 ) {
@@ -636,6 +661,13 @@ private fun CategoryScreen(
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             val songIds = category.songs.map { it.videoId }
+                            DropdownMenuItem(
+                                text = { Text("Add songs") },
+                                onClick = {
+                                    menu = false
+                                    onAdd()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("Save all to this phone") },
                                 enabled = songIds.any { it !in saved },
@@ -699,7 +731,7 @@ private fun CategoryScreen(
                             Text("Play")
                         }
                         OutlinedButton(onClick = { onPlay(null, true) }, enabled = category.songs.isNotEmpty()) {
-                            Icon(TapedeckIcons.Shuffle, contentDescription = null)
+                            Icon(BPBIcons.Shuffle, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
                             Text("Shuffle")
                         }
@@ -734,7 +766,7 @@ private fun CategoryScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete ${category.title}?") },
-            text = { Text("Its songs are removed from this phone. Your computer keeps its own copy.") },
+            text = { Text("It's deleted from your computer too the next time you sync, unless it changed there meanwhile.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -800,7 +832,7 @@ private fun SongRow(
             }
         }
         if (saved) {
-            Icon(TapedeckIcons.DownloadDone, contentDescription = "Saved on this phone", tint = Smoke,
+            Icon(BPBIcons.DownloadDone, contentDescription = "Saved on this phone", tint = Smoke,
                 modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
         }
@@ -876,7 +908,7 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?, onOpen: ((
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = { controller?.seekToPrevious() }) {
-                Icon(TapedeckIcons.SkipPrevious, contentDescription = "Previous")
+                Icon(BPBIcons.SkipPrevious, contentDescription = "Previous")
             }
             FilledIconButton(onClick = {
                 controller?.let {
@@ -888,11 +920,11 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?, onOpen: ((
                     }
                 }
             }) {
-                Icon(if (state.wantsToPlay) TapedeckIcons.Pause else Icons.Filled.PlayArrow,
+                Icon(if (state.wantsToPlay) BPBIcons.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (state.wantsToPlay) "Pause" else "Play")
             }
             IconButton(onClick = { controller?.seekToNextMediaItem() }, enabled = state.hasNext) {
-                Icon(TapedeckIcons.SkipNext, contentDescription = "Next")
+                Icon(BPBIcons.SkipNext, contentDescription = "Next")
             }
             IconButton(onClick = {
                 controller?.let {
@@ -900,7 +932,7 @@ private fun MiniPlayer(state: PlayerUi, controller: MediaController?, onOpen: ((
                     else Player.REPEAT_MODE_ONE
                 }
             }) {
-                Icon(TapedeckIcons.RepeatOne, contentDescription = "Repeat this song", tint = if (state.repeatOne) accent else Smoke)
+                Icon(BPBIcons.RepeatOne, contentDescription = "Repeat this song", tint = if (state.repeatOne) accent else Smoke)
             }
         }
         Row(
@@ -1055,9 +1087,192 @@ private fun replay(controller: MediaController?) {
     controller.playWhenReady = playing
 }
 
+/** Songs from YouTube links: pasted, or shared from the YouTube app. A playlist link adds its songs. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
+private fun AddScreen(store: LibraryStore, initial: String, into: String?, automatic: Boolean, onDone: (String?) -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val categories by store.categories.collectAsState()
+    var text by remember { mutableStateOf(initial) }
+    var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var listName by remember { mutableStateOf("") }
+    var looking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var chosen by remember { mutableStateOf(setOfNotNull(into)) }
+    var newName by remember { mutableStateOf("") }
+    var saveAudio by remember { mutableStateOf(true) }
+    var saveVideo by remember { mutableStateOf(false) }
+
+    LaunchedEffect(text) {  // what the text links to; typing again starts over
+        delay(300)
+        problem = null
+        val ids = Links.videoIds(text)
+        val playlist = Links.playlistId(text)
+        if (playlist != null && (ids.isEmpty() || "/playlist" in text)) {
+            looking = true
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { YouTube.playlist("https://www.youtube.com/playlist?list=$playlist") }
+            }
+            looking = false
+            outcome.onSuccess { (name, found) ->
+                songs = found
+                listName = name
+                if (newName.isEmpty() && chosen.isEmpty()) newName = name
+                if (found.isEmpty()) problem = "That playlist has no songs that can be played."
+            }.onFailure {
+                songs = emptyList()
+                problem = it.message ?: "YouTube wouldn't show that playlist."
+            }
+            return@LaunchedEffect
+        }
+        listName = ""
+        val known = songs.associateBy { it.videoId }
+        songs = ids.map { id -> known[id] ?: Song(id, "", "", 0) }
+        if (text.isNotBlank() && ids.isEmpty()) problem = "There's no YouTube link in that. Paste a link to a video or a playlist."
+        for (song in songs.filter { it.title.isEmpty() }) {  // titles fill in one by one
+            val details = withContext(Dispatchers.IO) { YouTube.details(song.videoId) } ?: continue
+            songs = songs.map { if (it.videoId == song.videoId) it.copy(title = details.first, channel = details.second) else it }
+        }
+    }
+
+    fun add() {
+        val targets = chosen.toMutableSet()
+        if (newName.isNotBlank()) targets.add(store.addCategory(newName).id)
+        if (targets.isEmpty() || songs.isEmpty()) return
+        val added = store.addSongs(targets, songs)
+        val ids = songs.map { it.videoId }
+        if (saveAudio && !automatic) Offline.pin(context, ids, store.categories.value)
+        if (saveVideo) Offline.downloadVideos(context, ids)
+        BPB.fillInDetails(store)  // titles still missing, and the lengths
+        val where = if (targets.size == 1) {
+            store.categories.value.firstOrNull { it.id in targets }?.let { "“${it.title}”" } ?: "the category"
+        } else {
+            "${targets.size} categories"
+        }
+        Toast.makeText(context, if (added == 0) "They're there already." else "Added ${songCount(added)} to $where.",
+            Toast.LENGTH_SHORT).show()
+        onDone(targets.singleOrNull())
+    }
+
+    Scaffold(
+        containerColor = Background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Add songs") },
+                navigationIcon = {
+                    IconButton(onClick = { onDone(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.padding(padding).imePadding().fillMaxSize().padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("YouTube links") },
+                    placeholder = { Text("A video, several, or a playlist") },
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                )
+            }
+            item {
+                OutlinedButton(onClick = { text = clipboard.getText()?.text.orEmpty() }) {
+                    Icon(BPBIcons.ContentPaste, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Paste")
+                }
+            }
+            if (looking) item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            problem?.let { message -> item { Text(message, color = Danger) } }
+            if (songs.isNotEmpty()) {
+                item {
+                    Text(if (listName.isNotEmpty()) "$listName: ${songCount(songs.size)}" else songCount(songs.size),
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+                items(songs.take(50), key = { "song-" + it.videoId }) { song ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(
+                            model = song.thumbnail,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)).background(Raised),
+                        )
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(song.title.ifEmpty { "Looking up the title…" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (song.channel.isNotEmpty()) {
+                                Text(song.channel, color = Smoke, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                if (songs.size > 50) item { Text("…and ${songs.size - 50} more", color = Smoke) }
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Add to", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+                items(categories, key = { "category-" + it.id }) { category ->
+                    fun toggle() {
+                        chosen = if (category.id in chosen) chosen - category.id else chosen + category.id
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { toggle() },
+                    ) {
+                        Checkbox(checked = category.id in chosen, onCheckedChange = { toggle() })
+                        Text(category.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text(if (categories.isEmpty()) "Category name" else "Or a new category") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (!automatic) {
+                    item {
+                        SettingSwitch(
+                            title = "Save the audio to this phone",
+                            detail = "To listen offline; kept even though saving every song is off.",
+                            checked = saveAudio,
+                            onChange = { saveAudio = it },
+                        )
+                    }
+                }
+                item {
+                    SettingSwitch(
+                        title = "Download the videos too",
+                        detail = "At ${Offline.videoQuality(context)}p, to watch on the song's screen.",
+                        checked = saveVideo,
+                        onChange = { saveVideo = it },
+                    )
+                }
+                item {
+                    Button(
+                        onClick = { add() },
+                        enabled = chosen.isNotEmpty() || newName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Add ${songCount(songs.size)}") }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImportScreen(store: LibraryStore, onDone: () -> Unit, onLinks: (String) -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -1067,6 +1282,10 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
 
     fun submit(value: String) {
         if (value.isBlank() || busy) return
+        if (Links.isYouTube(value) && Codes.read(value) == null) {  // YouTube links: songs to add
+            onLinks(value)
+            return
+        }
         busy = true
         problem = null
         scope.launch {
@@ -1093,7 +1312,7 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
         containerColor = Background,
         topBar = {
             TopAppBar(
-                title = { Text("Import") },
+                title = { Text("Sync & import") },
                 navigationIcon = {
                     IconButton(onClick = onDone) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -1112,8 +1331,9 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                "On your computer, click the phone button at the top of Tapedeck's sidebar. Then scan " +
-                    "the QR code it shows, or paste the code it copies.",
+                "On your computer, click the phone button at the top of BPB's sidebar, then scan " +
+                    "the QR code it shows. Syncing goes both ways: what you added or removed on " +
+                    "either one since the last sync ends up on both.",
                 color = Smoke,
             )
             Button(
@@ -1129,9 +1349,9 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(TapedeckIcons.QrCodeScanner, contentDescription = null)
+                Icon(BPBIcons.QrCodeScanner, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Scan QR code")
+                Text("Scan your computer's code")
             }
             OutlinedTextField(
                 value = text,
@@ -1139,7 +1359,7 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
                     text = it
                     problem = null
                 },
-                label = { Text("Or paste a library or share code") },
+                label = { Text("Or paste a share code, or YouTube links") },
                 enabled = !busy,
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
@@ -1152,7 +1372,7 @@ private fun ImportScreen(store: LibraryStore, onDone: () -> Unit) {
                     },
                     enabled = !busy,
                 ) {
-                    Icon(TapedeckIcons.ContentPaste, contentDescription = null)
+                    Icon(BPBIcons.ContentPaste, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Paste")
                 }
@@ -1195,7 +1415,7 @@ private fun SettingsScreen(
     val (hint, warn) = when {
         typedColor == null -> "That isn't a hex color yet: six digits, like #4592a2." to true
         contrastOnBlack(accentColor(typedColor)) < 3f ->
-            "That's hard to see on Tapedeck's black background. A lighter color works better." to true
+            "That's hard to see on BPB's black background. A lighter color works better." to true
         else -> "Type a hex code like #4592a2, or pick a color." to false
     }
     Scaffold(
@@ -1241,7 +1461,7 @@ private fun SettingsScreen(
                         trackColor = Line,
                     )
                 }
-                Icon(TapedeckIcons.DownloadDone, contentDescription = null, tint = accent)
+                Icon(BPBIcons.DownloadDone, contentDescription = null, tint = accent)
             }
             for (row in PRESETS.chunked(4)) {  // two rows of four fit every phone
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1382,7 +1602,7 @@ private fun SettingsScreen(
                     }
                 }
                 if (place != Offline.currentPlace(context)) {
-                    Text("Your saved songs move there when Tapedeck restarts.", color = Smoke,
+                    Text("Your saved songs move there when BPB restarts.", color = Smoke,
                         style = MaterialTheme.typography.bodySmall)
                     Button(onClick = { restartApp(context) }) { Text("Restart now") }
                 } else if (place != "private") {
@@ -1390,9 +1610,9 @@ private fun SettingsScreen(
                         "Android/data/app.tapedeck.player.", color = Smoke, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Text("${songCount(status.saved)}, ${formatBytes(status.bytes)}. They're in Tapedeck's own " +
-                "storage, in the player's own format, so only Tapedeck can play them and file " +
-                "managers can't open the folder. Android's page for Tapedeck shows the space they use.",
+            Text("${songCount(status.saved)}, ${formatBytes(status.bytes)}. They're in BPB's own " +
+                "storage, in the player's own format, so only BPB can play them and file " +
+                "managers can't open the folder. Android's page for BPB shows the space they use.",
                 color = Smoke, style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = { openAppStorage(context) }) { Text("Show in Android settings") }
             Spacer(Modifier.height(12.dp))

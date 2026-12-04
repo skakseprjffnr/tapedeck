@@ -7,7 +7,7 @@ from pathlib import Path
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 from test_queue import FakeEngine
 print("---- v0.7 ----")
@@ -79,12 +79,12 @@ print("4. a whole library imports on another computer, and later codes update it
 
 # ── The transfer server's HTTP handling (more in test_v8)
 from test_v8_helpers import FakeSocket, connection_for
-transfer = t.PhoneTransfer("tapedeck:lib:1:abc")
+transfer = t.PhoneTransfer("bpb:lib:1:abc")
 sent = []; transfer.sent.connect(lambda: sent.append(1))
 ok = FakeSocket(f"GET /t/{transfer.token} HTTP/1.1\r\nHost: x\r\n\r\n".encode()); transfer._read(connection_for(ok))
-assert ok.written.startswith(b"HTTP/1.1 200 OK\r\n") and ok.written.endswith(b"\r\n\r\ntapedeck:lib:1:abc") and ok.closed and sent
+assert ok.written.startswith(b"HTTP/1.1 200 OK\r\n") and ok.written.endswith(b"\r\n\r\nbpb:lib:1:abc") and ok.closed and sent
 wrong = FakeSocket(b"GET /t/guess HTTP/1.1\r\n\r\n"); transfer._read(connection_for(wrong))
-assert wrong.written.startswith(b"HTTP/1.1 404") and b"tapedeck" not in wrong.written and len(sent) == 1
+assert wrong.written.startswith(b"HTTP/1.1 404") and b"bpb" not in wrong.written and len(sent) == 1
 part = FakeSocket(f"GET /t/{transfer.token} HT".encode()); transfer._read(connection_for(part))
 assert part.written == b"", "waits for the whole request"
 head = FakeSocket(f"HEAD /t/{transfer.token} HTTP/1.1\r\n\r\n".encode()); transfer._read(connection_for(head))

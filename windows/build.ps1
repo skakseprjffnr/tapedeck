@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Builds Tapedeck for Windows.
+    Builds BPB for Windows.
 
 .DESCRIPTION
-    Makes Tapedeck.exe with mpv, yt-dlp and Deno bundled, then packs it two ways:
-        windows\out\Tapedeck-<version>-windows-setup.exe     (installer, no admin needed)
-        windows\out\Tapedeck-<version>-windows-portable.zip  (unzip and run)
+    Makes BPB.exe with mpv, yt-dlp and Deno bundled, then packs it two ways:
+        windows\out\BPB-<version>-windows-setup.exe     (installer, no admin needed)
+        windows\out\BPB-<version>-windows-portable.zip  (unzip and run)
 
     Run it on Windows from the project folder:
         powershell -ExecutionPolicy Bypass -File windows\build.ps1
@@ -24,7 +24,7 @@ $ProgressPreference = "SilentlyContinue"  # downloads are much faster without th
 $Root = Split-Path -Parent $PSScriptRoot
 $Work = Join-Path $Root "build\windows"
 $Out = Join-Path $PSScriptRoot "out"
-$App = Join-Path $Work "dist\Tapedeck"
+$App = Join-Path $Work "dist\BPB"
 $Tools = Join-Path $App "tools"
 
 function Step([string]$Text) {
@@ -41,7 +41,7 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments) {
 function Get-File([string]$Url, [string]$Path) {
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing -Headers @{ "User-Agent" = "tapedeck-build" }
+            Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing -Headers @{ "User-Agent" = "bpb-build" }
             return
         } catch {
             if ($attempt -eq 3) {
@@ -53,13 +53,13 @@ function Get-File([string]$Url, [string]$Path) {
 }
 
 if (-not $Version) {
-    $match = Select-String -Path (Join-Path $Root "tapedeck.py") -Pattern '^VERSION = "([^"]+)"'
+    $match = Select-String -Path (Join-Path $Root "bpb.py") -Pattern '^VERSION = "([^"]+)"'
     if (-not $match) {
-        throw "Couldn't read VERSION from tapedeck.py"
+        throw "Couldn't read VERSION from bpb.py"
     }
     $Version = $match.Matches[0].Groups[1].Value
 }
-Step "Building Tapedeck $Version"
+Step "Building BPB $Version"
 if (Test-Path $Work) {
     Remove-Item -Recurse -Force $Work
 }
@@ -75,20 +75,20 @@ $py = Join-Path $Work "venv\Scripts\python.exe"
 Invoke-Native $py @("-m", "pip", "install", "--quiet", "--upgrade", "pip")
 Invoke-Native $py @("-m", "pip", "install", "--quiet", "pyside6-essentials", "pyinstaller")
 
-Step "Freezing Tapedeck.exe"
+Step "Freezing BPB.exe"
 Invoke-Native $py @(
     "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
-    "--name", "Tapedeck",
-    "--icon", (Join-Path $PSScriptRoot "tapedeck.ico"),
+    "--name", "BPB",
+    "--icon", (Join-Path $PSScriptRoot "bpb.ico"),
     "--distpath", (Join-Path $Work "dist"),
     "--workpath", (Join-Path $Work "pyinstaller"),
     "--specpath", $Work,
     "--exclude-module", "tkinter",
-    (Join-Path $Root "tapedeck.py")
+    (Join-Path $Root "bpb.py")
 )
 
-# Qt pieces Tapedeck never uses: the software OpenGL fallback (mpv draws videos itself, and
-# the interface needs no OpenGL) and Qt's translations (Tapedeck is in English). About 25 MB.
+# Qt pieces BPB never uses: the software OpenGL fallback (mpv draws videos itself, and
+# the interface needs no OpenGL) and Qt's translations (BPB is in English). About 25 MB.
 Get-ChildItem -Path $App -Recurse -File -Filter "opengl32sw.dll" | Remove-Item -Force
 Get-ChildItem -Path $App -Recurse -Directory -Filter "translations" |
     Where-Object { $_.FullName -like "*PySide6*" } | Remove-Item -Recurse -Force
@@ -101,7 +101,7 @@ $denoZip = Join-Path $Work "deno.zip"
 Get-File "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" $denoZip
 Expand-Archive -Path $denoZip -DestinationPath $Tools -Force
 
-$headers = @{ "User-Agent" = "tapedeck-build"; "Accept" = "application/vnd.github+json" }
+$headers = @{ "User-Agent" = "bpb-build"; "Accept" = "application/vnd.github+json" }
 if ($env:GITHUB_TOKEN) {
     $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
 }
@@ -133,7 +133,7 @@ if (-not $mpvExe) {
 }
 Copy-Item $mpvExe.FullName $Tools
 # NewPipe as the downloader (it needs Java, which the person installs if they want it)
-$newPipeJar = Join-Path $Root "desktop\newpipe\build\libs\tapedeck-newpipe.jar"
+$newPipeJar = Join-Path $Root "desktop\newpipe\build\libs\bpb-newpipe.jar"
 if (Test-Path $newPipeJar) {
     Copy-Item $newPipeJar $Tools
 } else {
@@ -150,9 +150,9 @@ Invoke-Native (Join-Path $Tools "yt-dlp.exe") @("--version")
 Invoke-Native (Join-Path $Tools "deno.exe") @("--version")
 
 $notice = @"
-Tapedeck $Version for Windows
+BPB $Version for Windows
 
-Tapedeck bundles these programs, each under its own license:
+BPB bundles these programs, each under its own license:
 
   mpv            https://mpv.io (GPLv2 or later)
                  This build: $($asset.name)
@@ -161,13 +161,13 @@ Tapedeck bundles these programs, each under its own license:
   Deno           https://deno.com (MIT)
   Qt 6, PySide6  https://www.qt.io (LGPLv3), used unmodified
 
-Tapedeck plays YouTube audio through yt-dlp and mpv for personal use.
+BPB plays YouTube audio through yt-dlp and mpv for personal use.
 Doing so may go against YouTube's Terms of Service.
 "@
 Set-Content -Path (Join-Path $App "THIRD-PARTY.txt") -Value $notice -Encoding UTF8
 
 Step "Packing the portable zip"
-$zip = Join-Path $Out "Tapedeck-$Version-windows-portable.zip"
+$zip = Join-Path $Out "BPB-$Version-windows-portable.zip"
 if (Test-Path $zip) {
     Remove-Item $zip
 }
@@ -193,7 +193,7 @@ if (-not $iscc) {
 }
 if ($iscc) {
     Invoke-Native $iscc @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DOutputDir=$Out",
-                          (Join-Path $PSScriptRoot "tapedeck.iss"))
+                          (Join-Path $PSScriptRoot "bpb.iss"))
 } else {
     Write-Warning "Inno Setup 6 isn't installed, so only the portable zip was made. Get it from https://jrsoftware.org/isdl.php"
 }

@@ -5,7 +5,7 @@ HERE = _os.path.dirname(_os.path.abspath(__file__))
 os = _os
 import sys
 sys.path.insert(0, ROOT)
-import tapedeck as t
+import bpb as t
 
 class FakeProcess:
     class ExitStatus: NormalExit = "normal"; CrashExit = "crash"

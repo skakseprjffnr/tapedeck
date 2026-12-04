@@ -73,7 +73,7 @@ data class SaveStatus(
  * service with a progress notification, on Wi-Fi unless mobile data is allowed, and picks up
  * where it left off after the app or the phone restarts.
  *
- * While the computer's Copy to your phone window is open, songs saved there are copied
+ * While the computer's Sync with your phone window is open, songs saved there are copied
  * straight from it over Wi-Fi; if it goes away, those songs come from YouTube instead.
  */
 @OptIn(UnstableApi::class)
@@ -249,7 +249,7 @@ object Offline {
     /** Where saved songs are kept. */
     fun folderPath(context: Context): String = placeDir(context, currentPlace(context)).absolutePath
 
-    /** Where songs can be kept: private storage, Tapedeck's folder in shared storage, an SD card. */
+    /** Where songs can be kept: private storage, BPB's folder in shared storage, an SD card. */
     fun places(context: Context): List<Pair<String, String>> {
         val external = context.applicationContext.getExternalFilesDirs(null)
         val places = mutableListOf("private" to "This phone")
@@ -260,7 +260,7 @@ object Offline {
 
     fun currentPlace(context: Context): String = preferences(context).getString("place", "private") ?: "private"
 
-    /** A move chosen in Settings, made the next time Tapedeck starts. */
+    /** A move chosen in Settings, made the next time BPB starts. */
     fun nextPlace(context: Context): String? = preferences(context).getString("place_next", null)
 
     fun choosePlace(context: Context, place: String) {
@@ -344,7 +344,7 @@ object Offline {
         val uri = spec.uri
         val videoId = uri.getQueryParameter("v")
         if (uri.host != "www.youtube.com" || videoId == null) return spec
-        if (uri.getQueryParameter("tapedeck") == "video") return resolveVideo(spec, videoId)
+        if (uri.getQueryParameter("bpb") == "video") return resolveVideo(spec, videoId)
         // Part of the song may be stored already: the rest has to come from the same place.
         val resuming = spec.position > 0
         val before = if (resuming) originOf(videoId) else null
@@ -811,7 +811,7 @@ object Offline {
             else -> "nothing"
         }
         return buildString {
-            appendLine("Tapedeck saving details")
+            appendLine("BPB saving details")
             appendLine("Songs: ${state.total}; saved ${state.saved}, saving ${state.downloading}, " +
                 "waiting ${state.queued}, failed ${state.failed}, age-restricted ${state.ageRestricted}")
             appendLine("Saving: ${if (state.enabled) "on" else "off"}; mobile data: " +

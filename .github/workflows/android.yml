@@ -54,11 +54,11 @@ jobs:
         run: |
           gradle --no-daemon assembleRelease
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/Tapedeck-${TAPEDECK_VERSION}-android.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/BPB-${TAPEDECK_VERSION}-android.apk"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: Tapedeck-android
+          name: BPB-android
           path: android/out/*.apk
           if-no-files-found: error
 

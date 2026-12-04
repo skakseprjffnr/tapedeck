@@ -7,10 +7,10 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
 /**
- * The Material icons Tapedeck uses beyond the core set (Material's paths, Apache 2.0).
+ * The Material icons BPB uses beyond the core set (Material's paths, Apache 2.0).
  * The full icon library would add megabytes for these eight; each is built when first shown.
  */
-object TapedeckIcons {
+object BPBIcons {
     val Pause: ImageVector by lazy { icon("Pause", "M6 19h4V5H6v14zm8-14v14h4V5h-4z") }
     val SkipNext: ImageVector by lazy { icon("SkipNext", "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z") }
     val SkipPrevious: ImageVector by lazy { icon("SkipPrevious", "M6 6h2v12H6zm3.5 6l8.5 6V6z") }

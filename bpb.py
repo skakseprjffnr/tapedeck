@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-Tapedeck: a personal YouTube playlist builder for Linux.
+BPB: a personal YouTube playlist builder for Linux.
 
 Categories sit in a two-column grid and hold ordered song lists. Drag the
 handle to reorder, double-click a number to send a song to that position,
 double-click a title to rename it. Playback is audio-only through mpv and
 yt-dlp, with no Google account involved.
 
-    python tapedeck.py
+    python bpb.py
 
-    python tapedeck.py --debug   # more detail in the log
+    python bpb.py --debug   # more detail in the log
 
-Library: ~/.local/share/tapedeck/library.json
-Cache:   ~/.cache/tapedeck/
-Log:     ~/.local/state/tapedeck/tapedeck.log
+Library: ~/.local/share/bpb/library.json
+Cache:   ~/.cache/bpb/
+Log:     ~/.local/state/bpb/bpb.log
 """
 from __future__ import annotations
 
@@ -66,10 +66,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-APP_NAME = "Tapedeck"
-APP_ID = "tapedeck"
+APP_NAME = "BPB"
+APP_ID = "bpb"
 IS_WINDOWS = sys.platform == "win32"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # ── Design tokens ────────────────────────────────────────────────────────────
 # Strict black and white. The accent only marks actions and what is playing.
@@ -150,14 +150,14 @@ def accent_palette(color: str) -> dict[str, str]:
 
 # ── Appearance ───────────────────────────────────────────────────────────────
 # BLACK is the background and WHITE the text, whichever way round the theme has them.
-THEME_MODES = (("dark", "Tapedeck's dark theme"), ("system", "The system theme"))
+THEME_MODES = (("dark", "BPB's dark theme"), ("system", "The system theme"))
 DARK_COLORS = {"BLACK": "#000000", "WHITE": "#ffffff", "SMOKE": "#9a9a9a", "ASH": "#5f5f5f",
                "HAIRLINE": "#262626", "HAIRLINE_HI": "#3a3a3a", "HOVER": "#141414"}
 THEME = {"mode": "dark"}
 
 
 def system_colors() -> tuple[dict[str, str], str]:
-    """Tapedeck's colors from the system palette (KDE's color scheme, or GTK's when Qt uses
+    """BPB's colors from the system palette (KDE's color scheme, or GTK's when Qt uses
     its GTK theme), and the system's accent."""
     palette = QApplication.palette()
     role = QPalette.ColorRole
@@ -171,13 +171,13 @@ def system_colors() -> tuple[dict[str, str], str]:
 
 
 def set_theme(mode: str, accent: str) -> str:
-    """Use Tapedeck's dark colors with this accent, or the system's colors and accent."""
+    """Use BPB's dark colors with this accent, or the system's colors and accent."""
     THEME["mode"] = mode if mode in dict(THEME_MODES) else "dark"
     colors, system_accent = DARK_COLORS, ""
     if THEME["mode"] == "system" and QApplication.instance() is not None:
         try:
             colors, system_accent = system_colors()
-        except Exception:  # an unusual platform theme: keep Tapedeck's look
+        except Exception:  # an unusual platform theme: keep BPB's look
             colors, system_accent = DARK_COLORS, ""
     globals().update(colors)
     return set_accent(system_accent or accent)
@@ -265,6 +265,61 @@ def user_dir(kind: str) -> Path:
     return base / "tools" if kind == "tools" else base
 
 
+LEGACY_NAME = ("Tapedeck", "tapedeck")  # BPB's name until 1.2 (Windows folders, Linux folders)
+
+
+def move_old_folders() -> list[tuple[Path, Path]]:
+    """BPB used to be called Tapedeck: the first time BPB starts, Tapedeck's folders (library,
+    settings, saved songs, log) become BPB's. A rename, so even gigabytes of songs move
+    instantly. Returns what moved, for the log (which doesn't exist yet)."""
+    if IS_WINDOWS:
+        home = Path.home()
+        bases = [Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming"),
+                 Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")]
+        pairs = [(base / LEGACY_NAME[0], base / APP_NAME) for base in bases]
+    else:
+        bases = [Path(os.environ.get(var) or str(Path.home() / fallback))
+                 for var, fallback in (("XDG_DATA_HOME", ".local/share"), ("XDG_CACHE_HOME", ".cache"),
+                                       ("XDG_STATE_HOME", ".local/state"))]
+        pairs = [(base / LEGACY_NAME[1], base / APP_ID) for base in bases]
+    moved = []
+    for old, new in pairs:
+        if old.is_dir() and not new.exists():
+            try:
+                new.parent.mkdir(parents=True, exist_ok=True)
+                old.rename(new)
+                moved.append((old, new))
+            except OSError:
+                pass  # in use, or on another drive: BPB starts fresh and the old folder stays
+    if moved:
+        _point_settings_at(moved)
+    return moved
+
+
+def _point_settings_at(moved: list[tuple[Path, Path]]) -> None:
+    """Settings that name a place inside a moved folder (a songs folder, say) follow it."""
+    settings_file = user_dir("data") / "settings.json"
+    try:
+        data = json.loads(settings_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    changed = False
+    for key, value in list(data.items()):
+        for old, new in moved:
+            if isinstance(value, str) and (value == str(old) or value.startswith(str(old) + os.sep)):
+                data[key] = str(new) + value[len(str(old)):]
+                changed = True
+    if changed:
+        temp = settings_file.with_name("settings.json.tmp")
+        try:
+            temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.replace(temp, settings_file)
+        except OSError:
+            pass
+
+
 DATA_DIR = user_dir("data")
 CACHE_DIR = user_dir("cache")
 TOOLS_DIR = user_dir("tools")  # Windows: an updatable copy of yt-dlp.exe
@@ -273,7 +328,7 @@ SETTINGS_FILE = DATA_DIR / "settings.json"
 THUMB_DIR = CACHE_DIR / "thumbs"
 AUDIO_DIR = CACHE_DIR / "audio"
 STATE_DIR = user_dir("state")
-LOG_FILE = STATE_DIR / "tapedeck.log"
+LOG_FILE = STATE_DIR / "bpb.log"
 
 log = logging.getLogger(APP_ID)
 
@@ -427,19 +482,19 @@ def parse_video_id(text: str) -> str | None:
 
 
 def bundled_tools() -> Path | None:
-    """The tools folder shipped next to Tapedeck.exe (mpv.exe, yt-dlp.exe, deno.exe)."""
+    """The tools folder shipped next to BPB.exe (mpv.exe, yt-dlp.exe, deno.exe)."""
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
     folder = base / "tools"
     return folder if folder.is_dir() else None
 
 
 def setup_tools() -> None:
-    """Put Tapedeck's own tools first on PATH, so it and yt-dlp (which looks for deno) find them."""
+    """Put BPB's own tools first on PATH, so it and yt-dlp (which looks for deno) find them."""
     folders = []
     bundled = bundled_tools()
     if IS_WINDOWS and bundled is not None:
         source, copy = bundled / "yt-dlp.exe", TOOLS_DIR / "yt-dlp.exe"
-        try:  # yt-dlp updates itself, so it runs from a folder Tapedeck can always write to
+        try:  # yt-dlp updates itself, so it runs from a folder BPB can always write to
             if source.is_file() and (not copy.is_file()
                                      or source.stat().st_mtime > copy.stat().st_mtime + 60):
                 TOOLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -461,14 +516,14 @@ def tool(name: str) -> str:
 
 def install_hint(name: str) -> str:
     if IS_WINDOWS:
-        return f"{name}.exe is missing from Tapedeck's tools folder. Reinstall Tapedeck to restore it."
+        return f"{name}.exe is missing from BPB's tools folder. Reinstall BPB to restore it."
     package = {"deno": "deno yt-dlp-ejs"}.get(name, name)
     return f"Install it with: sudo pacman -S {package}"
 
 
 def update_hint() -> str:
     if IS_WINDOWS:
-        return "Tapedeck updates yt-dlp every day; if this keeps happening, try again tomorrow."
+        return "BPB updates yt-dlp every day; if this keeps happening, try again tomorrow."
     return "Update with sudo pacman -Syu and try again."
 
 
@@ -639,7 +694,7 @@ class Library(QObject):
             self._write_timer.stop()
         try:
             self._write()
-        except OSError as exc:  # a full disk, say: nothing is lost while Tapedeck stays open
+        except OSError as exc:  # a full disk, say: nothing is lost while BPB stays open
             log.error("Couldn't save the library: %s", exc)
             self.saveFailed.emit(exc.strerror or str(exc))
 
@@ -1369,9 +1424,9 @@ def import_summary(library: Library, added: dict[str, int], total: int, unavaila
 
 # ── Sharing ──────────────────────────────────────────────────────────────────
 # A share code is the category as compact JSON, compressed and made text-safe:
-#   tapedeck:1:<base64url of zlib(JSON)>
+#   bpb:1:<base64url of zlib(JSON)>
 # JSON: {"i": share id, "n": name, "d": subtitle, "s": [[video id, seconds, renamed title], …]}
-SHARE_PREFIX = "tapedeck:1:"
+SHARE_PREFIX = "bpb:1:"
 MAX_SHARED_SONGS = 5000
 MAX_SHARE_BYTES = 2_000_000  # after decompression; refuses "zip bombs"
 
@@ -1403,13 +1458,26 @@ def make_share_code(library: Library, category: Category) -> str:
     return SHARE_PREFIX + packed
 
 
+# Codes made before BPB's rename (it was called Tapedeck) still work.
+LEGACY_PREFIXES = {"tapedeck:1:": SHARE_PREFIX, "tapedeck:lib:1:": "bpb:lib:1:"}
+
+
+def modern_code(compact: str) -> str:
+    """A code from BPB's Tapedeck days, with today's prefix (others unchanged)."""
+    lower = compact.lower()
+    for old, new in LEGACY_PREFIXES.items():
+        if lower.startswith(old):
+            return new + compact[len(old):]
+    return compact
+
+
 def looks_like_share_code(text: str) -> bool:
-    return "".join(text.split())[:len(SHARE_PREFIX)].lower() == SHARE_PREFIX
+    return modern_code("".join(text.split()))[:len(SHARE_PREFIX)].lower() == SHARE_PREFIX
 
 
 def _unpack_code(text: str, prefix: str):
     """The JSON inside a code, or None if it's damaged, incomplete or suspiciously big."""
-    compact = "".join(text.split())  # chat apps sometimes wrap long codes
+    compact = modern_code("".join(text.split()))  # chat apps sometimes wrap long codes
     if compact[:len(prefix)].lower() != prefix:
         return None
     body = compact[len(prefix):]
@@ -1465,15 +1533,15 @@ def read_share_code(text: str) -> ImportBatch | None:
     if not isinstance(data, dict) or not isinstance(data.get("s"), list):
         return None
     return ImportBatch(title=_text_of(data.get("n"), 80) or "Shared playlist",
-                       channel="a Tapedeck share code", entries=_shared_entries(data["s"], False),
+                       channel="a BPB share code", entries=_shared_entries(data["s"], False),
                        kind="code", subtitle=_text_of(data.get("d"), 140),
                        share_id=_share_id(data.get("i")))
 
 
 # A library code is every category at once, for moving to the phone app or another computer:
-#   tapedeck:lib:1:<base64url of zlib(JSON)>
+#   bpb:lib:1:<base64url of zlib(JSON)>
 # JSON: {"a": accent, "c": [{"i", "n", "d", "s": [[video id, seconds, title, channel], …]}, …]}
-LIBRARY_PREFIX = "tapedeck:lib:1:"
+LIBRARY_PREFIX = "bpb:lib:1:"
 MAX_SHARED_CATEGORIES = 500
 
 
@@ -1490,7 +1558,7 @@ def make_library_code(library: Library) -> str:
 
 
 def looks_like_library_code(text: str) -> bool:
-    return "".join(text.split())[:len(LIBRARY_PREFIX)].lower() == LIBRARY_PREFIX
+    return modern_code("".join(text.split()))[:len(LIBRARY_PREFIX)].lower() == LIBRARY_PREFIX
 
 
 def read_library_code(text: str) -> list[ImportBatch] | None:
@@ -1501,7 +1569,7 @@ def read_library_code(text: str) -> list[ImportBatch] | None:
     for item in data["c"][:MAX_SHARED_CATEGORIES]:
         if isinstance(item, dict):
             batches.append(ImportBatch(title=_text_of(item.get("n"), 80) or "Imported playlist",
-                                       channel="a Tapedeck library",
+                                       channel="a BPB library",
                                        entries=_shared_entries(item.get("s"), True), kind="library",
                                        subtitle=_text_of(item.get("d"), 140),
                                        share_id=_share_id(item.get("i"))))
@@ -1586,7 +1654,7 @@ def update_summary(added: int, removed: int, name: str) -> str:
 
 # ── QR codes ─────────────────────────────────────────────────────────────────
 # A small QR Code (Model 2) encoder: byte mode, error correction L or M, any
-# version 1 to 40. Tapedeck shows one so the phone app can scan its way to
+# version 1 to 40. BPB shows one so the phone app can scan its way to
 # the library; this way there's no extra library to install.
 
 _QR_ECC_PER_BLOCK = {  # error correction codewords per block, by version
@@ -1888,6 +1956,112 @@ class _Connection:
         self.to_end = False
 
 
+# ── Syncing with the phone ───────────────────────────────────────────────────
+# Both ways: each side's changes since the last sync are kept. The phone sends its library and
+# the library as both had it after their last sync (the base, which only the phone keeps); the
+# merge happens here, and the phone then takes this library as it is. A song added on either
+# side is added on both, one removed on either side is removed on both, and the same goes for
+# categories, except that a category changed on one side isn't deleted for the other side's
+# sake. Without a base (the first sync), nothing is removed or deleted: only added.
+@dataclass
+class SyncResult:
+    added_here: int = 0       # songs that came from the phone
+    removed_here: int = 0     # songs the phone removed, removed here too
+    new_categories: int = 0   # categories made on the phone
+    deleted_here: int = 0     # categories deleted on the phone, deleted here too
+    renamed_here: int = 0
+    arrived: list = field(default_factory=list)  # entries of the songs that came
+
+
+def _sync_categories(data) -> dict[str, dict]:
+    """{share id: {"title", "subtitle", "songs": [video ids], "details": {video id: entry}}} from
+    a library code's JSON. Categories without an id get a "?n" key (matched by name later)."""
+    out: dict[str, dict] = {}
+    if not isinstance(data, dict) or not isinstance(data.get("c"), list):
+        return out
+    for raw in data["c"][:MAX_SHARED_CATEGORIES]:
+        if not isinstance(raw, dict):
+            continue
+        songs, details = [], {}
+        for item in raw.get("s") or []:
+            if not (isinstance(item, list) and item and isinstance(item[0], str)
+                    and VIDEO_ID.fullmatch(item[0]) and item[0] not in details):
+                continue
+            seconds = item[1] if len(item) > 1 and isinstance(item[1], int) and item[1] > 0 else None
+            songs.append(item[0])
+            details[item[0]] = {"video_id": item[0], "duration": seconds,
+                                "title": _text_of(item[2], 200) if len(item) > 2 else "",
+                                "channel": _text_of(item[3], 120) if len(item) > 3 else ""}
+        key = _share_id(raw.get("i")) or f"?{len(out)}"
+        out[key] = {"title": _text_of(raw.get("n"), 80) or "Untitled",
+                    "subtitle": _text_of(raw.get("d"), 140), "songs": songs, "details": details}
+    return out
+
+
+def _as_synced(library: Library, category: Category) -> dict:
+    return {"title": category.title, "subtitle": category.subtitle,
+            "songs": list(dict.fromkeys(song.video_id for song in
+                                        (library.song(sid) for sid in category.song_ids) if song))}
+
+
+def _differs(one: dict, other: dict) -> bool:
+    return (one["title"], one["subtitle"], one["songs"]) != (other["title"], other["subtitle"], other["songs"])
+
+
+def sync_libraries(library: Library, phone, base) -> SyncResult:
+    """Merge the phone's library (and the base: the last sync's library, or None) into this one."""
+    result = SyncResult()
+    for category in library.categories:
+        library.ensure_share_id(category.id)
+    theirs = _sync_categories(phone)
+    before = _sync_categories(base) if base is not None else {}
+    # Categories the phone had before syncing existed have no id: match ours by name.
+    for key in [key for key in theirs if key.startswith("?")]:
+        entry = theirs.pop(key)
+        match = next((c for c in library.categories if c.title.casefold() == entry["title"].casefold()
+                      and c.share_id not in theirs), None)
+        theirs[match.share_id if match is not None else new_id()] = entry
+    mine = {category.share_id: category for category in library.categories}
+    for share_id in list(dict.fromkeys([*mine, *theirs, *before])):
+        here, there, then = mine.get(share_id), theirs.get(share_id), before.get(share_id)
+        if here is None and there is None:
+            continue
+        if here is None:  # only on the phone: made there, or deleted here
+            if then is not None and not _differs(there, then):
+                continue  # deleted here, untouched there: the phone lets it go
+            created = library.add_category(there["title"], there["subtitle"])
+            created.share_id = share_id
+            entries = [there["details"][video] for video in there["songs"]]
+            library.import_songs(entries, [created.id])
+            result.new_categories += 1
+            result.added_here += len(entries)
+            result.arrived += entries
+            continue
+        now = _as_synced(library, here)
+        if there is None:  # only here: made here, or deleted on the phone
+            if then is not None and not _differs(now, then):
+                library.delete_category(here.id)
+                result.deleted_here += 1
+            continue
+        if then is not None:  # a rename on the phone, unless this side renamed it too
+            for field_name in ("title", "subtitle"):
+                if there[field_name] != then[field_name] and now[field_name] == then[field_name]:
+                    library.rename_category(here.id, **{field_name: there[field_name]})
+                    result.renamed_here += field_name == "title"
+        was = set(then["songs"]) if then is not None else set()
+        present, kept = set(now["songs"]), set(there["songs"])
+        for video in (was - kept) & present:  # taken out on the phone
+            for song_id in [sid for sid in here.song_ids
+                            if (song := library.song(sid)) is not None and song.video_id == video]:
+                library.remove_song(here.id, song_id)
+            result.removed_here += 1
+        new = [there["details"][video] for video in there["songs"] if video not in was | present]
+        if new:
+            result.added_here += library.import_songs(new, [here.id]).get(here.id, 0)
+            result.arrived += new
+    return result
+
+
 class PhoneTransfer(QObject):
     """Hands the library to the phone over Wi-Fi, but only while the prompt is open.
 
@@ -1898,14 +2072,16 @@ class PhoneTransfer(QObject):
 
     sent = Signal()        # the phone has the library
     progressed = Signal()  # a song finished sending, or the phone asked for songs
+    synced = Signal(object)  # the phone synced: a SyncResult
 
     CHUNK = 256 * 1024
-    MAX_LIST = 1024 * 1024  # the phone's list of songs it needs
+    MAX_LIST = 8 * 1024 * 1024  # what the phone sends: its library, or the songs it needs
     IDLE_MS = 15_000
 
     def __init__(self, code: str, songs: dict[str, Path] | None = None,
-                 parent: QObject | None = None) -> None:
+                 parent: QObject | None = None, library: Library | None = None) -> None:
         super().__init__(parent)
+        self.library = library  # for syncing both ways; without it, the phone only receives
         self.body = code.encode("utf-8")
         self.songs = dict(songs or {})  # video id → saved audio file
         self.token = secrets.token_urlsafe(12)
@@ -1998,6 +2174,24 @@ class PhoneTransfer(QObject):
             if method == "GET":
                 log.info("Sent the library to the phone")
                 self.sent.emit()
+        elif path == f"/y/{token}" and method == "POST" and self.library is not None:
+            try:
+                request = json.loads(body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                request = None
+            if not isinstance(request, dict) or not isinstance(request.get("library"), dict):
+                self._reply(connection, "400 Bad Request", b"Not a library")
+                return
+            result = sync_libraries(self.library, request["library"], request.get("base"))
+            self.body = make_library_code(self.library).encode("utf-8")
+            answer = {"code": self.body.decode("utf-8"), "added_here": result.added_here,
+                      "removed_here": result.removed_here, "new_categories": result.new_categories,
+                      "deleted_here": result.deleted_here}
+            log.info("Synced with the phone: %d songs came, %d were removed, %d categories came, "
+                     "%d were deleted", result.added_here, result.removed_here,
+                     result.new_categories, result.deleted_here)
+            self._reply(connection, "200 OK", json.dumps(answer, ensure_ascii=False).encode("utf-8"))
+            self.synced.emit(result)
         elif path == f"/s/{token}" and method == "POST":
             asked = {line.strip() for line in body.decode("utf-8", "replace").splitlines()}
             offer = sorted(video_id for video_id in asked if video_id in self.songs)
@@ -2253,7 +2447,7 @@ def find_saved_file(folder: Path, video_id: str, printed: str = "") -> Path | No
 
 
 class DownloadJob(YtDlpJob):
-    """Saves one song's audio: NewPipe finds the stream and Tapedeck downloads it in pieces,
+    """Saves one song's audio: NewPipe finds the stream and BPB downloads it in pieces,
     or yt-dlp saves it."""
 
     TIMEOUT_MS = 5 * 60_000
@@ -2621,7 +2815,7 @@ class AudioCache(QObject):
 # IPC socket, so there's no start-up cost per song, and volume, seeking and
 # pause are instant. Saved songs play from disk. A song that isn't saved yet
 # is looked up with yt-dlp; YouTube refuses its stream (HTTP 403) until a few
-# seconds after the lookup ("available_at"), so Tapedeck waits that out.
+# seconds after the lookup ("available_at"), so BPB waits that out.
 
 # ── Downloaders ──────────────────────────────────────────────────────────────
 # yt-dlp, or NewPipe: NewPipeExtractor (the library the phone app uses) through a small Java
@@ -2629,7 +2823,7 @@ class AudioCache(QObject):
 # anything it can't get (age-restricted songs, say) comes through yt-dlp instead.
 DOWNLOADERS = (("ytdlp", "yt-dlp"), ("newpipe", "NewPipe"))
 DOWNLOADER = {"name": "ytdlp"}
-NEWPIPE_JAR = "tapedeck-newpipe.jar"
+NEWPIPE_JAR = "bpb-newpipe.jar"
 
 
 def set_downloader(name: str) -> None:
@@ -2639,7 +2833,7 @@ def set_downloader(name: str) -> None:
 def newpipe_jar() -> Path | None:
     here = Path(__file__).resolve().parent
     places = [here / NEWPIPE_JAR, here / "desktop" / "newpipe" / "build" / "libs" / NEWPIPE_JAR,
-              Path("/usr/share/tapedeck") / NEWPIPE_JAR, DATA_DIR / NEWPIPE_JAR]
+              Path("/usr/share/bpb") / NEWPIPE_JAR, DATA_DIR / NEWPIPE_JAR]
     tools = bundled_tools()
     if tools is not None:
         places.insert(0, tools / NEWPIPE_JAR)
@@ -2658,11 +2852,11 @@ def java_command() -> str | None:
 def newpipe_problem() -> str:
     """Why NewPipe can't be used on this computer, or "" when it can."""
     if newpipe_jar() is None:
-        return "Tapedeck's NewPipe helper isn't installed. " + (
-            "Reinstall Tapedeck." if IS_WINDOWS else "Rebuild the package with makepkg -si to include it.")
+        return "BPB's NewPipe helper isn't installed. " + (
+            "Reinstall BPB." if IS_WINDOWS else "Rebuild the package with makepkg -si to include it.")
     if java_command() is None:
         return "NewPipe needs Java 17 or later. " + (
-            "Install it (winget install EclipseAdoptium.Temurin.21.JRE), then restart Tapedeck."
+            "Install it (winget install EclipseAdoptium.Temurin.21.JRE), then restart BPB."
             if IS_WINDOWS else "Install it with: sudo pacman -S jre-openjdk")
     return ""
 
@@ -2989,7 +3183,7 @@ class PieceDownload(QObject):
 # ── YouTube account ──────────────────────────────────────────────────────────
 # Age-restricted videos play only for a signed-in YouTube account old enough to see them.
 # Google blocks its sign-in page inside apps like this one, and yt-dlp no longer has a sign-in
-# of its own, so Tapedeck uses the YouTube sign-in of a web browser (yt-dlp reads it), or a
+# of its own, so BPB uses the YouTube sign-in of a web browser (yt-dlp reads it), or a
 # cookies.txt file exported from one.
 BROWSERS = (("firefox", "Firefox"), ("chrome", "Google Chrome"), ("chromium", "Chromium"),
             ("brave", "Brave"), ("edge", "Microsoft Edge"), ("vivaldi", "Vivaldi"),
@@ -3005,7 +3199,7 @@ def set_account(browser: str = "", cookie_file: str = "") -> None:
 
 
 def account_label() -> str:
-    """How Tapedeck signs in, for messages: "Firefox", "your cookies file", or ""."""
+    """How BPB signs in, for messages: "Firefox", "your cookies file", or ""."""
     if ACCOUNT["browser"]:
         return dict(BROWSERS)[ACCOUNT["browser"]]
     return "your cookies file" if ACCOUNT["file"] else ""
@@ -3209,8 +3403,8 @@ def ffmpeg_available() -> bool:
 
 def ffmpeg_hint() -> str:
     if IS_WINDOWS:
-        return ("MP3 needs ffmpeg, which Tapedeck for Windows doesn't include. Install it "
-                "(winget install ffmpeg), then restart Tapedeck.")
+        return ("MP3 needs ffmpeg, which BPB for Windows doesn't include. Install it "
+                "(winget install ffmpeg), then restart BPB.")
     return "MP3 needs ffmpeg. " + install_hint("ffmpeg")
 
 
@@ -3413,7 +3607,7 @@ class ResolveJob(YtDlpJob):
             log.info("yt-dlp found %s for %s in %.1f s", found, self.video_id,
                      time.monotonic() - self._started)
         elif ok:
-            self.error = f"yt-dlp gave an answer Tapedeck couldn't read. {log_hint()}."
+            self.error = f"yt-dlp gave an answer BPB couldn't read. {log_hint()}."
         else:
             log.warning("yt-dlp exited with code %s for %s", code, self.video_id)
             self.error = describe_failure(self.lines)
@@ -3429,7 +3623,7 @@ def mpv_launch_args(socket_path: str, volume: int, muted: bool, loop: bool = Fal
         "--save-position-on-quit=no", "--resume-playback=no",
         "--gapless-audio=weak", "--prefetch-playlist=yes", "--network-timeout=20",
         # Videos are drawn into the expanded player's window (--wid): mpv shows no controls
-        # of its own there and leaves the keyboard and mouse to Tapedeck.
+        # of its own there and leaves the keyboard and mouse to BPB.
         "--osc=no", "--osd-level=0", "--input-vo-keyboard=no", "--input-cursor=no",
         "--hwdec=auto-safe",
         f"--audio-client-name={APP_NAME}", "--volume-max=100",
@@ -3454,10 +3648,10 @@ class MpvIpc(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         if IS_WINDOWS:  # mpv and QLocalSocket both speak named pipes there
-            self.socket_path = rf"\\.\pipe\tapedeck-mpv-{os.getpid()}"
+            self.socket_path = rf"\\.\pipe\bpb-mpv-{os.getpid()}"
         else:
             runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-            self.socket_path = str(Path(runtime) / f"tapedeck-mpv-{os.getpid()}.sock")
+            self.socket_path = str(Path(runtime) / f"bpb-mpv-{os.getpid()}.sock")
         self.volume, self.muted, self.loop = 80, False, False  # used whenever mpv (re)starts
         self._process: QProcess | None = None
         self._socket: QLocalSocket | None = None
@@ -4641,7 +4835,7 @@ def painted_icon(kind: str, color: str | None = None, size: int = 18) -> QIcon:
 
 
 def app_icon() -> QIcon:
-    """Accent tile with a list and a play triangle, matching tapedeck.svg."""
+    """Accent tile with a list and a play triangle, matching bpb.svg."""
     icon = QIcon()
     for size in (16, 24, 32, 48, 64, 128, 256):
         pixmap = QPixmap(size, size)
@@ -6643,7 +6837,7 @@ class SongSheet(Sheet):
             self.cancelled.emit()
 
 
-IMPORT_HINT = ("Paste a YouTube playlist link, a Tapedeck share code, or YouTube links (one per "
+IMPORT_HINT = ("Paste a YouTube playlist link, a BPB share code, or YouTube links (one per "
                "line). Public and unlisted playlists work.")
 SINGLE_VIDEO_HINT = ("That's a link to a single video. Use Add Song for that, or paste more "
                      "links, one per line.")
@@ -6867,7 +7061,7 @@ class PlaylistSheet(Sheet):
         if known:
             meta += f"; {known} already here will be updated to match"
         first = next(batch for batch in batches if batch.entries)
-        self._show_preview("A whole Tapedeck library", meta, first.entries[0]["video_id"])
+        self._show_preview("A whole BPB library", meta, first.entries[0]["video_id"])
         self._validate()
 
     @property
@@ -7004,7 +7198,7 @@ class FollowSheet(Sheet):
         super().__init__("Follow a playlist", primary="Follow")
         category = ctx.library.category(category_id)
         name = category.title if category is not None else "this category"
-        intro = plain_label(f"Songs added to the playlist come into “{name}” each time Tapedeck "
+        intro = plain_label(f"Songs added to the playlist come into “{name}” each time BPB "
                             "starts, and whenever you check. Songs removed from the playlist stay.",
                             "SheetText", make_font(13))
         intro.setWordWrap(True)
@@ -7037,7 +7231,7 @@ class FollowSheet(Sheet):
 
 
 class ShareSheet(Sheet):
-    """Share a category: a code for other Tapedeck users, or plain YouTube links."""
+    """Share a category: a code for other BPB users, or plain YouTube links."""
 
     copied = Signal(str)  # the confirmation to show
 
@@ -7058,7 +7252,7 @@ class ShareSheet(Sheet):
         column.addWidget(self.code_box)
         about = plain_label("Your friend pastes it into + → Import Playlist. It keeps the order, "
                             "the subtitle and any titles you renamed. When you send each other "
-                            "newer codes for this playlist, Tapedeck offers to update the copy "
+                            "newer codes for this playlist, BPB offers to update the copy "
                             "instead of making another.", "FieldHint", make_font(12))
         about.setWordWrap(True)
         column.addWidget(about)
@@ -7128,7 +7322,7 @@ class Swatch(QAbstractButton):
 
 
 class AccentPreview(QWidget):
-    """How an accent color looks on Tapedeck's controls, before saving it."""
+    """How an accent color looks on BPB's controls, before saving it."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -7181,7 +7375,7 @@ class AccentPreview(QWidget):
 
 ACCOUNT_HINT = ("Age-restricted songs play only for a signed-in YouTube account. Sign in at "
                 "youtube.com in a web browser, then choose it here: Google blocks signing in "
-                "inside apps, so Tapedeck uses your browser's sign-in.")
+                "inside apps, so BPB uses your browser's sign-in.")
 
 
 class SettingsSheet(Sheet):
@@ -7385,7 +7579,7 @@ class SettingsSheet(Sheet):
         system = self.theme == "system"
         self.accent_box.setEnabled(not system)  # the system's accent is used instead
         self.theme_hint.setText(
-            "Tapedeck uses your system's colors (light or dark) and accent. On GNOME, Qt follows "
+            "BPB uses your system's colors (light or dark) and accent. On GNOME, Qt follows "
             "GTK's colors when QT_QPA_PLATFORMTHEME=gtk3 is set." if system else
             "Black, with the accent color below.")
 
@@ -7407,7 +7601,7 @@ class SettingsSheet(Sheet):
         if color is None:
             hint, warn = "That isn't a hex color yet: six digits, like #4592a2.", True
         elif contrast(color, BLACK) < 3:
-            hint, warn = "That's hard to see on Tapedeck's black background. A lighter color works better.", True
+            hint, warn = "That's hard to see on BPB's black background. A lighter color works better.", True
         else:
             hint, warn = ACCENT_HINT, False
         self.accent_hint.setText(hint)
@@ -7439,7 +7633,7 @@ class SettingsSheet(Sheet):
                     "browser window, or YouTube may replace the sign-in it holds.")
         elif choice:
             name = dict(BROWSERS)[choice]
-            text = (f"Tapedeck uses the YouTube sign-in in {name}; Check makes sure it's there. "
+            text = (f"BPB uses the YouTube sign-in in {name}; Check makes sure it's there. "
                     "YouTube can limit accounts used by download tools, so a second Google "
                     "account is safest.")
             if IS_WINDOWS and choice in CHROMIUM_FAMILY:
@@ -7624,12 +7818,13 @@ class QrView(QWidget):
 
 
 class PhoneSheet(Sheet):
-    """Copy every category to the Android app: scan the QR code, or paste a code."""
+    """Sync with the Android app, both ways: scan the QR code (or paste a code, one way)."""
 
     copied = Signal(str)
+    arrived = Signal(list)  # entries of songs that came from the phone
 
     def __init__(self, ctx: Ctx) -> None:
-        super().__init__("Copy to your phone", primary="Done", secondary="Copy code")
+        super().__init__("Sync with your phone", primary="Done", secondary="Copy code")
         library = ctx.library
         for category in library.categories:  # so sending again later updates the phone's copies
             library.ensure_share_id(category.id)
@@ -7638,8 +7833,10 @@ class PhoneSheet(Sheet):
                      for song in (library.song(sid) for sid in category.song_ids) if song}
         saved = {video_id: path for video_id in video_ids
                  if (path := ctx.cache.path_for(video_id)) is not None}
-        self.transfer = PhoneTransfer(self.code, saved, self)
+        self.transfer = PhoneTransfer(self.code, saved, self, library=library)
         self.transfer.sent.connect(self._sent)
+        self.transfer.synced.connect(self._synced)
+        self._sync_note = ""
         self.transfer.progressed.connect(self._show_progress)
         self._ticker = QTimer(self)  # the speed, once a second while songs are moving
         self._ticker.setInterval(1000)
@@ -7657,15 +7854,15 @@ class PhoneSheet(Sheet):
         row.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
         steps = QVBoxLayout()
         steps.setSpacing(z(10))
-        for text in ("1. Install Tapedeck on your Android phone (the APK in your GitHub release).",
-                     "2. Open it, tap Import, then Scan QR code."):
+        for text in ("1. Install BPB on your Android phone (the APK in your GitHub release).",
+                     "2. Open it, tap Sync, and scan this code."):
             steps.addWidget(wrapped_label(text, "SheetText", make_font(13), inner - qr_size - gap))
         steps.addStretch(1)
         row.addLayout(steps, 1)
         self.body.addLayout(row)
-        about = (f"This copies your {count} categor{'y' if count == 1 else 'ies'} and "
-                 f"{song_count(songs)}; categories the phone already has from here are updated "
-                 "to match. ")
+        about = (f"This syncs your {count} categor{'y' if count == 1 else 'ies'} and "
+                 f"{song_count(songs)} both ways: what you added or removed on either one since "
+                 "the last sync ends up on both. ")
         if saved:
             about += (f"The {song_count(len(saved))} saved on this computer come straight from "
                       "here, much faster than YouTube, so keep this open until they're sent.")
@@ -7677,11 +7874,27 @@ class PhoneSheet(Sheet):
         if self.transfer.url:
             self.qr.set_text(self.transfer.url)
             self.status.setText("Your phone needs to be on the same Wi-Fi. If your computer asks "
-                                "whether Tapedeck may use the network, allow it.")
+                                "whether BPB may use the network, allow it.")
         else:
             self.qr.hide()
             self.status.setText("This computer isn't on a network your phone can reach. Use Copy "
-                                "code and paste it into the app's Import.")
+                                "code and paste it into the app's Import (that copies one way).")
+
+    def _synced(self, result) -> None:
+        parts = []
+        if result.added_here:
+            parts.append(f"{song_count(result.added_here)} came from your phone")
+        if result.removed_here:
+            parts.append(f"{song_count(result.removed_here)} removed there, removed here too")
+        if result.new_categories:
+            parts.append(f"{result.new_categories} new categor{'y' if result.new_categories == 1 else 'ies'}")
+        if result.deleted_here:
+            parts.append(f"{result.deleted_here} deleted there, deleted here too")
+        self._sync_note = ("Synced: " + "; ".join(parts) + ".") if parts else "Synced: both had the same."
+        if result.arrived:
+            self.arrived.emit(result.arrived)
+        self._library_sent = True
+        self._show_progress()
 
     def _sent(self) -> None:
         self._library_sent = True
@@ -7701,9 +7914,11 @@ class PhoneSheet(Sheet):
             text = (f"Sending songs to your phone: {done} of {wanted}{rate}. "
                     "Keep this open until it's done.")
         elif self._library_sent:
-            text = "Sent. The library is on your phone now."
+            text = self._sync_note or "Sent. The library is on your phone now."
         else:
             return
+        if wanted and self._sync_note:
+            text = self._sync_note + " " + text
         self.status.setText(text)
         set_flag(self.status, "error", False)
 
@@ -8137,7 +8352,7 @@ class SideBar(QFrame):
         column.setSpacing(z(2))
         top = QHBoxLayout()
         top.setContentsMargins(z(24), 0, z(14), 0)
-        top.addWidget(plain_label("tapedeck", "Wordmark",
+        top.addWidget(plain_label("bpb", "Wordmark",
                                   make_font(22, QFont.Weight.Bold, tracking=-0.6)))
         top.addStretch(1)
         self.check_button = GlyphButton("refresh", size=30, radius=9, variant="bare")
@@ -8146,7 +8361,7 @@ class SideBar(QFrame):
             lambda: ctx.window.check_playlists() if ctx.window is not None else None)
         top.addWidget(self.check_button)
         self.phone_button = GlyphButton("phone", size=30, radius=9, variant="bare")
-        self.phone_button.setToolTip("Copy to your phone")
+        self.phone_button.setToolTip("Sync with your phone")
         self.phone_button.clicked.connect(
             lambda: ctx.window.open_phone() if ctx.window is not None else None)
         top.addWidget(self.phone_button)
@@ -9314,13 +9529,11 @@ class MainWindow(QMainWindow):
         self.toast.show_message("Accent color updated")
 
     def open_phone(self) -> None:
-        if not self.ctx.library.categories:
-            self.notify("Add a category first")
-            return
-        sheet = PhoneSheet(self.ctx)
+        sheet = PhoneSheet(self.ctx)  # an empty library can sync too: it gets the phone's
         overlay = self._open_sheet(sheet)
         overlay.dismissed.connect(sheet.stop)
         sheet.copied.connect(self.notify)
+        sheet.arrived.connect(self._songs_arrived)
 
     def open_share(self, category_id: str) -> None:
         category = self.ctx.library.category(category_id)
@@ -9433,6 +9646,11 @@ class MainWindow(QMainWindow):
             round_["problems"][category_id] = problem
         elif added:
             round_["added"][category_id] = added
+        self._songs_arrived(entries)
+
+    def _songs_arrived(self, entries: list) -> None:
+        """Songs that came in by themselves (a followed playlist, the phone): saved and filled in
+        the way Add song would."""
         if entries:
             self._fill_in(entries)  # saved as usual, details looked up
             video_ids = [entry["video_id"] for entry in entries]
@@ -9539,7 +9757,7 @@ class MainWindow(QMainWindow):
         if self.ctx.cache.moving:  # quitting now would leave the songs split between two folders
             event.ignore()
             self._close_after_move = True
-            self.notify("Moving your saved songs: Tapedeck closes when that's done.")
+            self.notify("Moving your saved songs: BPB closes when that's done.")
             return
         self.ctx.follower.stop()
         self.ctx.player.shutdown()
@@ -10030,9 +10248,9 @@ class Ctx:
 
 class PlaylistFollower(QObject):
     """Adds the songs that show up in followed YouTube playlists to their categories, one
-    playlist at a time: when Tapedeck starts, and when asked. Only songs never seen in the
+    playlist at a time: when BPB starts, and when asked. Only songs never seen in the
     playlist before come in, so a song taken out of the category stays out, and songs taken
-    out of the playlist stay in Tapedeck."""
+    out of the playlist stay in BPB."""
 
     checked = Signal(str, int, list, str)  # category id, songs added, their entries, problem
     finished = Signal()                    # nothing left to check
@@ -10115,7 +10333,7 @@ class PlaylistFollower(QObject):
 
 
 class YtDlpUpdater(QObject):
-    """Windows only: keep Tapedeck's copy of yt-dlp current, since YouTube changes often.
+    """Windows only: keep BPB's copy of yt-dlp current, since YouTube changes often.
 
     (On Linux, the package manager updates yt-dlp.)
     """
@@ -10159,12 +10377,12 @@ class YtDlpUpdater(QObject):
 
 
 def set_windows_app_id() -> None:
-    """Group Tapedeck's window under its own taskbar icon instead of Python's."""
+    """Group BPB's window under its own taskbar icon instead of Python's."""
     if not IS_WINDOWS:
         return
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Tapedeck.Tapedeck")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BPB.BPB")
     except (AttributeError, OSError):
         pass
 
@@ -10188,13 +10406,13 @@ def _log_version(process: QProcess, tool: str) -> None:
     process.deleteLater()
 
 
-INSTANCE_NAME = f"tapedeck-{getpass.getuser()}"
+INSTANCE_NAME = f"bpb-{getpass.getuser()}"
 
 
 def claim_single_instance():
-    """Two copies of Tapedeck would overwrite each other's library, so a second one asks the
+    """Two copies of BPB would overwrite each other's library, so a second one asks the
     first to come forward and quits. Returns (lock, server) to keep alive, or None to quit."""
-    lock = QLockFile(str(DATA_DIR / "tapedeck.lock"))
+    lock = QLockFile(str(DATA_DIR / "bpb.lock"))
     lock.setStaleLockTime(0)  # held for the whole session; a crashed one's lock is still freed
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if lock.tryLock(200):
@@ -10221,7 +10439,7 @@ def bring_forward(window: QMainWindow, server) -> None:
 
 def prefer_x11() -> None:
     """mpv can draw a video inside another app's window on X11 (and Windows), not on Wayland,
-    so on a Wayland desktop Tapedeck runs through XWayland, its X11 compatibility layer."""
+    so on a Wayland desktop BPB runs through XWayland, its X11 compatibility layer."""
     if sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY") \
             and not os.environ.get("QT_QPA_PLATFORM"):
         os.environ["QT_QPA_PLATFORM"] = "xcb"
@@ -10232,7 +10450,10 @@ def main() -> int:
 
     debug = "--debug" in sys.argv[1:]
     prefer_x11()  # before Qt starts: it picks X11 or Wayland once
+    moved = move_old_folders()  # before anything is written to BPB's folders
     setup_logging(debug)
+    for old, new in moved:
+        log.info("Moved %s to %s (BPB used to be called Tapedeck)", old, new)
     log.info("%s %s starting on %s. Log file: %s", APP_NAME, VERSION, sys.platform, LOG_FILE)
     setup_tools()
     set_windows_app_id()
@@ -10243,7 +10464,7 @@ def main() -> int:
     app.setStyle("Fusion")
     instance = claim_single_instance()
     if instance is None:
-        log.info("Tapedeck is already open: showing that one instead")
+        log.info("BPB is already open: showing that one instead")
         return 0
     _lock, server = instance
 

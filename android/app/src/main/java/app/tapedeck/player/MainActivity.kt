@@ -2,6 +2,7 @@ package app.tapedeck.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
     private var pending: ListenableFuture<MediaController>? = null
     private val controller = mutableStateOf<MediaController?>(null)
     private val moving = mutableStateOf(false)  // saved songs moving to the place chosen in Settings
+    private val shared = mutableStateOf<String?>(null)  // a link shared from the YouTube app
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(  // light bar icons: the app is always dark
@@ -31,16 +33,28 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        val store = Tapedeck.store(this)
+        val store = BPB.store(this)
+        YtDlp.setUp(this)
+        shared.value = sharedLink(intent)
         // A move chosen in Settings happens now, before anything opens the saved songs.
         moving.value = Offline.movePending(this) {
             moving.value = false
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) connect()  // else onStart does
-            Tapedeck.fillInDetails(store)
+            BPB.fillInDetails(store)
         }
-        if (!moving.value) Tapedeck.fillInDetails(store)
-        setContent { if (moving.value) MovingScreen() else TapedeckApp(store, controller.value) }
+        if (!moving.value) BPB.fillInDetails(store)
+        setContent {
+            if (moving.value) MovingScreen() else BPBApp(store, controller.value, shared.value) { shared.value = null }
+        }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sharedLink(intent)?.let { shared.value = it }
+    }
+
+    private fun sharedLink(intent: Intent?): String? =
+        intent?.takeIf { it.action == Intent.ACTION_SEND }?.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { Links.isYouTube(it) }
 
     override fun onStart() {
         super.onStart()
@@ -71,7 +85,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** The library, shared by the screen and background work. */
-object Tapedeck {
+object BPB {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val filling = AtomicBoolean(false)
 
@@ -93,6 +107,14 @@ object Tapedeck {
                         YouTube.details(videoId)?.let { found[videoId] = it }
                     }
                     store.fillIn(found)
+                }
+                // Songs added on this phone arrive without a length: a slower lookup each.
+                for (batch in store.missingLengths().chunked(5)) {
+                    val lengths = HashMap<String, Int>()
+                    for (videoId in batch) {
+                        YouTube.lookup(videoId)?.let { if (it.seconds > 0) lengths[videoId] = it.seconds }
+                    }
+                    store.setLengths(lengths)
                 }
             } finally {
                 filling.set(false)

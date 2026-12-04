@@ -6,7 +6,7 @@ import os, sys, tempfile
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/data"; os.environ["XDG_CACHE_HOME"] = base + "/cache"
 sys.path.insert(0, ROOT)
-import tapedeck as t
+import bpb as t
 
 ctx = t.Ctx(); win = t.MainWindow(ctx); ctx.window = win
 lib, fetcher = ctx.library, ctx.fetcher

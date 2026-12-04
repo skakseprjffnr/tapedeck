@@ -5,7 +5,7 @@ os = _os
 import json, os, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, ROOT)
-import tapedeck as t
+import bpb as t
 
 ID = "dQw4w9WgXcQ"
 # ── Link parsing ──

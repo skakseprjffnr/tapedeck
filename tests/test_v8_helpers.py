@@ -1,4 +1,4 @@
-import tapedeck as t
+import bpb as t
 
 class FakeTimer:
     def __init__(self): self.starts = 0

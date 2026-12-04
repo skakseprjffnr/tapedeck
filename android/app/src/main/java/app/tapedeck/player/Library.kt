@@ -82,10 +82,28 @@ fun summary(songs: List<Song>): String {
     return "${songCount(songs.size)}, $atLeast${formatTotal(total)}"
 }
 
+/** YouTube links in text someone pasted or shared: videos (one or many) or a playlist. */
+object Links {
+    private val VIDEO = Regex("(?:[?&]v=|youtu\\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+    private val LIST = Regex("[?&]list=([A-Za-z0-9_-]{2,80})")
+
+    fun videoId(text: String?): String? = text?.let { VIDEO.find(it)?.groupValues?.get(1) }
+
+    /** Every video in the text, in order, once each. */
+    fun videoIds(text: String): List<String> = VIDEO.findAll(text).map { it.groupValues[1] }.distinct().toList()
+
+    /** A playlist the text links to (not a Mix, which YouTube makes anew each time). */
+    fun playlistId(text: String): String? =
+        LIST.find(text)?.groupValues?.get(1)?.takeUnless { it.startsWith("RD") }
+
+    fun isYouTube(text: String): Boolean =
+        Regex("(?:youtube\\.com|youtu\\.be)/", RegexOption.IGNORE_CASE).containsMatchIn(text)
+}
+
 /** Codes from the computer app: a whole library, or one shared category. */
 object Codes {
-    private const val SHARE_PREFIX = "tapedeck:1:"
-    private const val LIBRARY_PREFIX = "tapedeck:lib:1:"
+    private const val SHARE_PREFIX = "bpb:1:"
+    private const val LIBRARY_PREFIX = "bpb:lib:1:"
     private const val MAX_BYTES = 4_000_000
     private val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
     private val SHARE_ID = Regex("[0-9a-f]{12}")
@@ -94,8 +112,14 @@ object Codes {
 
     class Parsed(val categories: List<Category>, val accent: String?)
 
+    // Codes made before BPB's rename (it was called Tapedeck) still work.
+    private val LEGACY = listOf("tapedeck:lib:1:" to LIBRARY_PREFIX, "tapedeck:1:" to SHARE_PREFIX)
+
     fun read(text: String): Parsed? {
-        val compact = text.filterNot { it.isWhitespace() }  // chat apps sometimes wrap long codes
+        var compact = text.filterNot { it.isWhitespace() }  // chat apps sometimes wrap long codes
+        for ((old, new) in LEGACY) {
+            if (compact.startsWith(old, ignoreCase = true)) compact = new + compact.substring(old.length)
+        }
         unpack(compact, LIBRARY_PREFIX)?.let { json ->
             val list = json.optJSONArray("c") ?: return null
             val categories = (0 until minOf(list.length(), 500)).mapNotNull { index ->
@@ -107,6 +131,29 @@ object Codes {
             return Parsed(listOf(category(json, full = false)), null)
         }
         return null
+    }
+
+    /** The JSON inside a library code (what syncing keeps as the last sync's library). */
+    fun libraryJson(text: String): JSONObject? {
+        var compact = text.filterNot { it.isWhitespace() }
+        for ((old, new) in LEGACY) {
+            if (compact.startsWith(old, ignoreCase = true)) compact = new + compact.substring(old.length)
+        }
+        return unpack(compact, LIBRARY_PREFIX)
+    }
+
+    /** Categories in a library code's JSON shape, for syncing. */
+    fun toJson(categories: List<Category>): JSONObject {
+        val list = JSONArray()
+        for (category in categories) {
+            val songs = JSONArray()
+            for (song in category.songs) {
+                songs.put(JSONArray().put(song.videoId).put(song.seconds).put(song.title).put(song.channel))
+            }
+            list.put(JSONObject().put("i", category.shareId).put("n", category.title)
+                .put("d", category.subtitle).put("s", songs))
+        }
+        return JSONObject().put("c", list)
     }
 
     private fun unpack(compact: String, prefix: String): JSONObject? {
@@ -178,8 +225,91 @@ class LibraryStore(context: Context) {
 
     class ImportResult(val added: Int, val updated: Int)
 
+    // The library as both sides had it after the last sync with the computer: what tells a song
+    // added here apart from one removed there (see the computer's sync_libraries).
+    private val baseFile = File(context.filesDir, "sync_base.json")
+
     init {
         load()
+    }
+
+    /** Songs added on this phone go to the top of each chosen category (skipped where it has them). */
+    @Synchronized
+    fun addSongs(categoryIds: Collection<String>, songs: List<Song>): Int {
+        val chosen = categoryIds.toSet()
+        var added = 0
+        _categories.value = _categories.value.map { category ->
+            if (category.id !in chosen) return@map category
+            val present = category.songs.mapTo(HashSet()) { it.videoId }
+            val new = songs.distinctBy { it.videoId }.filter { it.videoId !in present }
+            added += new.size
+            category.copy(songs = new + category.songs)
+        }
+        save()
+        return added
+    }
+
+    @Synchronized
+    fun addCategory(title: String): Category {
+        val category = Category(UUID.randomUUID().toString(), title.trim().take(80).ifEmpty { "New category" }, "",
+            UUID.randomUUID().toString().replace("-", "").take(12), emptyList())
+        _categories.value = _categories.value + category
+        save()
+        return category
+    }
+
+    /** Lengths for songs that arrived without one. */
+    @Synchronized
+    fun setLengths(found: Map<String, Int>) {
+        if (found.isEmpty()) return
+        _categories.value = _categories.value.map { category ->
+            category.copy(songs = category.songs.map { song ->
+                val seconds = found[song.videoId]
+                if (seconds != null && seconds > 0 && song.seconds <= 0) song.copy(seconds = seconds) else song
+            })
+        }
+        save()
+    }
+
+    fun missingLengths(): List<String> =
+        _categories.value.flatMap { category -> category.songs.filter { it.seconds <= 0 }.map { it.videoId } }.distinct()
+
+    /** What syncing sends: this library, and the last sync's (null before the first). */
+    @Synchronized
+    fun syncRequest(): JSONObject {
+        val base = try {
+            if (baseFile.exists()) JSONObject(baseFile.readText()) else null
+        } catch (e: Exception) {
+            null  // damaged: this sync only adds, like the first
+        }
+        return JSONObject().put("library", Codes.toJson(_categories.value)).put("base", base ?: JSONObject.NULL)
+    }
+
+    /**
+     * After syncing: the computer's merged library becomes this one, and the last sync's. Ids
+     * stay where categories match, so nothing on screen jumps.
+     */
+    @Synchronized
+    fun applySync(code: String) {
+        val parsed = Codes.read(code) ?: throw IllegalStateException("Your computer's answer was damaged. Sync again.")
+        val json = Codes.libraryJson(code) ?: throw IllegalStateException("Your computer's answer was damaged. Sync again.")
+        val ids = _categories.value.filter { it.shareId.isNotEmpty() }.associate { it.shareId to it.id }
+        _categories.value = parsed.categories.map { category -> ids[category.shareId]?.let { category.copy(id = it) } ?: category }
+        parsed.accent?.let { color ->
+            computerAccent = color.lowercase()
+            if (_matchComputer.value) _accent.value = color.lowercase()
+        }
+        save()
+        try {
+            val temp = File(baseFile.parentFile, "sync_base.json.tmp")
+            temp.writeText(json.toString())
+            if (!temp.renameTo(baseFile)) {
+                baseFile.delete()
+                temp.renameTo(baseFile)
+            }
+        } catch (e: IOException) {
+            baseFile.delete()  // without it the next sync only adds: nothing is lost
+        }
     }
 
     /** Adds the code's categories; ones that came from the same computer category are updated to match. */
@@ -237,6 +367,14 @@ class LibraryStore(context: Context) {
     fun resetAccent() {
         _accent.value = DEFAULT_ACCENT
         _matchComputer.value = false
+        save()
+    }
+
+    @Synchronized
+    fun renameCategory(id: String, title: String) {
+        val name = title.trim().take(80)
+        if (name.isEmpty()) return
+        _categories.value = _categories.value.map { if (it.id == id) it.copy(title = name) else it }
         save()
     }
 
@@ -323,7 +461,7 @@ class LibraryStore(context: Context) {
             }
         } catch (e: IOException) {
             // A full phone, say: the library stays as it is in the app; the next change tries again.
-            Log.w("Tapedeck", "Couldn't save the library", e)
+            Log.w("BPB", "Couldn't save the library", e)
         }
     }
 }

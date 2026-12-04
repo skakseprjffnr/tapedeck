@@ -1,5 +1,5 @@
-// Tapedeck's NewPipe helper: NewPipeExtractor behind a tiny command line, built into one jar.
-//   gradle -p desktop/newpipe jar   →   desktop/newpipe/build/libs/tapedeck-newpipe.jar
+// BPB's NewPipe helper: NewPipeExtractor behind a tiny command line, built into one jar.
+//   gradle -p desktop/newpipe jar   →   desktop/newpipe/build/libs/bpb-newpipe.jar
 plugins {
     java
 }
@@ -18,10 +18,10 @@ tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
 }
 
-// Everything in one jar, so Tapedeck runs it with "java -jar".
+// Everything in one jar, so BPB runs it with "java -jar".
 tasks.jar {
-    archiveFileName.set("tapedeck-newpipe.jar")
-    manifest { attributes["Main-Class"] = "tapedeck.NewPipeHelper" }
+    archiveFileName.set("bpb-newpipe.jar")
+    manifest { attributes["Main-Class"] = "bpb.NewPipeHelper" }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from({ configurations.runtimeClasspath.get().filter { it.name.endsWith(".jar") }.map { zipTree(it) } })
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "module-info.class",

@@ -6,7 +6,7 @@ import os, sys, tempfile, time
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 from test_queue import FakeEngine
 print("---- UI ----")

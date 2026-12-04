@@ -29,12 +29,15 @@ def scan(code):
             out.append(c); i += 1
     return "".join(out)
 files = {os.path.basename(f): open(f).read() for f in sorted(glob.glob(root + "/*.kt"))}
+if len(files) < 8:  # a wrong folder would otherwise "pass" with nothing checked
+    print(f"Found only {len(files)} Kotlin files in {root}"); raise SystemExit(1)
 declared = set()
 for code in files.values():
     declared |= set(re.findall(r"\b(?:class|object|interface|fun|val|var|typealias)\s+(?:[A-Za-z_.]+\.)?([A-Za-z_]\w*)", code))
 builtin = set("""String Int Long Boolean Float Double Char Byte Unit Any Nothing Array ByteArray List MutableList Map
 MutableMap Set HashSet HashMap ArrayList Pair Triple Exception RuntimeException IllegalArgumentException
 IllegalStateException Regex Charsets System Result Comparable Iterable Sequence Throwable OptIn Synchronized
+Number Thread
 Volatile Suppress JvmStatic R Collection MutableSet MutableCollection Iterator ArrayDeque RegexOption Runtime""".split())
 problems = 0
 for name, code in files.items():

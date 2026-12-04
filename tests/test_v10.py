@@ -7,7 +7,7 @@ from pathlib import Path
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 import test_v9
 from test_v9 import FakeProcess, started

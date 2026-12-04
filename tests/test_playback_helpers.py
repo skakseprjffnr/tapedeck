@@ -4,7 +4,7 @@ HERE = _os.path.dirname(_os.path.abspath(__file__))
 os = _os
 import sys, time
 sys.path.insert(0, ROOT)
-import tapedeck as t
+import bpb as t
 
 # ── pick_stream: the shapes yt-dlp -J -f bestaudio/best produces
 now = time.time()
@@ -33,11 +33,11 @@ assert t.pick_stream({"format_id": "x", "url": "https://m", "available_at": "soo
 print("pick_stream: ok")
 
 # ── mpv runs once, in the background, controlled over IPC
-args = t.mpv_launch_args("/run/user/1000/tapedeck-mpv-1.sock", 65, True)
-for expected in ("--idle=yes", "--input-ipc-server=/run/user/1000/tapedeck-mpv-1.sock", "--no-video",
+args = t.mpv_launch_args("/run/user/1000/bpb-mpv-1.sock", 65, True)
+for expected in ("--idle=yes", "--input-ipc-server=/run/user/1000/bpb-mpv-1.sock", "--no-video",
                  "--ytdl=no", "--volume=65", "--mute=yes", "--volume-max=100", "--keep-open=no",
                  "--gapless-audio=weak", "--prefetch-playlist=yes",
-                 "--script-opts-append=autoload-disabled=yes", "--audio-client-name=Tapedeck"):
+                 "--script-opts-append=autoload-disabled=yes", "--audio-client-name=BPB"):
     assert expected in args, expected
 assert "--mute=no" in t.mpv_launch_args("/s", 80, False)
 assert t.reply_entry({"error": "success", "data": {"playlist_entry_id": 7}}) == 7
@@ -78,7 +78,7 @@ for text, expected in cases.items():
     got = t.describe_failure(text.splitlines())
     assert expected.lower() in got.lower(), (text, got)
 odd = t.describe_failure(["[demux] something", "Error opening input: Invalid data found", "Failed to recognize file format."])
-assert odd.startswith("Error opening input: Invalid data found.") and "tapedeck.log" in odd, odd
+assert odd.startswith("Error opening input: Invalid data found.") and "bpb.log" in odd, odd
 assert t.describe_failure([]).startswith("Details are in"), t.describe_failure([])
 print("describe_failure: ok", len(cases) + 2, "cases")
 

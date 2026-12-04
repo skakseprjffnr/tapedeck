@@ -13,5 +13,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io") // NewPipeExtractor
     }
 }
-rootProject.name = "Tapedeck"
+rootProject.name = "BPB"
 include(":app")

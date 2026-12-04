@@ -7,7 +7,7 @@ from pathlib import Path
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 import test_v9
 from test_v9 import FakeProcess, started, Sig
@@ -34,17 +34,17 @@ calls.clear(); engine.hide_video(); assert calls == [("video-remove",)]
 engine.show_video("bbbbbbbbbbb", "/v/b.mp4", 888); assert calls == [("video-remove",)], "another song's video waits for it"
 engine.song = other; engine._video_shown = None; engine._apply_video()
 assert calls[-1] == ("video-add", "/v/b.mp4", "select") and ("set", "wid", 888) not in calls[1:], "same window, no reset"
-print("1. the saved video becomes the song's video track in Tapedeck's window: added, moved, removed, per song: ok")
+print("1. the saved video becomes the song's video track in BPB's window: added, moved, removed, per song: ok")
 
 saved_env = dict(os.environ)
 os.environ.pop("QT_QPA_PLATFORM", None); os.environ["WAYLAND_DISPLAY"] = "wayland-0"
 t.prefer_x11(); assert os.environ["QT_QPA_PLATFORM"] == "xcb"
 os.environ["QT_QPA_PLATFORM"] = "wayland"; t.prefer_x11(); assert os.environ["QT_QPA_PLATFORM"] == "wayland", "an explicit choice wins"
 os.environ.clear(); os.environ.update(saved_env)
-print("2. on a Wayland desktop Tapedeck runs through XWayland, unless told otherwise: ok")
+print("2. on a Wayland desktop BPB runs through XWayland, unless told otherwise: ok")
 
 # ── NewPipe: finding the helper and Java
-jar = Path(base) / "tapedeck-newpipe.jar"
+jar = Path(base) / "bpb-newpipe.jar"
 real_jar, real_java = t.newpipe_jar, t.java_command
 t.newpipe_jar = lambda: None
 assert "helper isn't installed" in t.newpipe_problem() and "makepkg" in t.newpipe_problem()

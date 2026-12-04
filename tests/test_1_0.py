@@ -7,7 +7,7 @@ from pathlib import Path
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 from test_v9 import FakeProcess, started, Sig
 from test_queue import FakeEngine
@@ -49,7 +49,7 @@ kept = sorted(p.name for p in backups.glob("library-*.json"))
 assert len(kept) == 7 and kept[-1] == f"library-{time.strftime('%Y-%m-%d')}.json" and "library-2025-01-01.json" not in kept
 print("2. a library that can't be written says why and keeps the changes; a daily backup, seven kept: ok")
 
-# ── One Tapedeck at a time
+# ── One BPB at a time
 class FakeLock:
     held = False
     def __init__(self, path): self.path = path
@@ -77,7 +77,7 @@ assert first is not None and first[0].stale == 0 and first[1].listening == t.INS
 second = t.claim_single_instance()
 assert second is None and sent == [(t.INSTANCE_NAME, b"show\n")], "the second one asks the first to come forward"
 t.QLockFile, t.QLocalServer, t.QLocalSocket = real
-print("3. one Tapedeck at a time: a second one brings the first forward and quits: ok")
+print("3. one BPB at a time: a second one brings the first forward and quits: ok")
 
 # ── Moving the songs folder: nothing new starts, and quitting waits
 ctx.player = t.Player(ctx.library, engine=FakeEngine())
@@ -118,7 +118,7 @@ t.QTimer.singleShot = real_single; t.QMainWindow.closeEvent = real_close; t.Vide
 print("4. while the songs folder moves: no new downloads, videos wait, quitting waits for it: ok")
 
 # ── One NewPipe helper for every lookup
-jar = Path(base) / "tapedeck-newpipe.jar"; jar.write_bytes(b"PK")
+jar = Path(base) / "bpb-newpipe.jar"; jar.write_bytes(b"PK")
 t.newpipe_jar, t.java_command = (lambda: jar), (lambda: "/usr/bin/java")
 t.set_downloader("newpipe"); t.NewPipeCall.use_service = True
 class Helper(FakeProcess):

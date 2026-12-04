@@ -6,7 +6,7 @@ os = _os
 import random, sys
 import numpy as np, cv2
 sys.path.insert(0, ROOT)
-import tapedeck as t
+import bpb as t
 def render(m, scale, quiet=4):
     size = len(m); img = np.full(((size + 2 * quiet) * scale,) * 2, 255, np.uint8)
     for y, row in enumerate(m):

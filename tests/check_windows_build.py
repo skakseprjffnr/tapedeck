@@ -1,4 +1,4 @@
-"""Static checks for windows/build.ps1 and windows/tapedeck.iss (no PowerShell here)."""
+"""Static checks for windows/build.ps1 and windows/bpb.iss (no PowerShell here)."""
 import os as _os
 ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 HERE = _os.path.dirname(_os.path.abspath(__file__))
@@ -49,18 +49,18 @@ for call in re.findall(r"Invoke-Native\s+([^\n]+)", bare):
         problems.append(f"Invoke-Native call without an argument array: {call[:60]}")
 if not re.search(r'^\$ErrorActionPreference = "Stop"', src, re.M): problems.append("no Stop on errors")
 for step in ("PyInstaller", "yt-dlp.exe", "deno-x86_64-pc-windows-msvc.zip", "mpv-winbuild-cmake",
-             "Compress-Archive", "ISCC.exe", "tapedeck.iss", "--windowed", "--icon"):
+             "Compress-Archive", "ISCC.exe", "bpb.iss", "--windowed", "--icon"):
     if step not in src: problems.append(f"missing step: {step}")
 print("build.ps1:", "OK" if not problems else problems,
       f"({len(src.splitlines())} lines, functions: {', '.join(sorted(defined))})")
 
-iss = open(os.path.join(ROOT, "windows", "tapedeck.iss"), encoding="utf-8").read()
+iss = open(os.path.join(ROOT, "windows", "bpb.iss"), encoding="utf-8").read()
 sections = re.findall(r"^\[(\w+)\]", iss, re.M)
 issues = [s for s in ("Setup", "Tasks", "Files", "Icons", "Run") if s not in sections]
-for key in ("AppId={{", "PrivilegesRequired=lowest", "DefaultDirName={autopf}\\Tapedeck",
-            "OutputBaseFilename=Tapedeck-{#AppVersion}-windows-setup", "SetupIconFile=tapedeck.ico",
-            'Source: "{#SourceDir}\\*"', "recursesubdirs", '{autoprograms}\\Tapedeck', "#ifndef AppVersion"):
+for key in ("AppId={{", "PrivilegesRequired=lowest", "DefaultDirName={autopf}\\BPB",
+            "OutputBaseFilename=BPB-{#AppVersion}-windows-setup", "SetupIconFile=bpb.ico",
+            'Source: "{#SourceDir}\\*"', "recursesubdirs", '{autoprograms}\\BPB', "#ifndef AppVersion"):
     if key not in iss: issues.append(f"missing {key}")
 if iss.count("#ifndef") != iss.count("#endif"): issues.append("#ifndef/#endif mismatch")
-print("tapedeck.iss:", "OK" if not issues else issues, "sections:", sections)
+print("bpb.iss:", "OK" if not issues else issues, "sections:", sections)
 sys.exit(1 if problems or issues else 0)

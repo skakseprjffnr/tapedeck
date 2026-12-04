@@ -6,7 +6,7 @@ import base64, json, os, random, sys, tempfile, zlib
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 from fakes import FakeProcess
 t.missing_tools = lambda: ""
 from test_queue import FakeEngine
@@ -61,7 +61,7 @@ assert [(e["video_id"], e["duration"], e["custom"]) for e in batch.entries] == s
 print(f"3. share code round trip: 100 songs with renames and lengths → {len(code)} characters: ok")
 
 wrapped = "\n".join(code[i:i + 50] for i in range(0, len(code), 50))
-assert t.read_share_code("\n " + wrapped + " \n") is not None and t.read_share_code(code.replace("tapedeck", "TAPEDECK", 1))
+assert t.read_share_code("\n " + wrapped + " \n") is not None and t.read_share_code(code.replace("bpb", "BPB", 1))
 def encode(obj): return t.SHARE_PREFIX + base64.urlsafe_b64encode(zlib.compress(json.dumps(obj).encode())).decode().rstrip("=")
 bad = {
     "truncated": code[:len(code) // 2], "garbage": t.SHARE_PREFIX + "!!!not*base64",
@@ -111,7 +111,7 @@ fwin = t.MainWindow(friend); friend.window = fwin
 fwin.open_import_playlist(); imp = fwin._overlay.card
 imp._link_changed(code)
 assert imp.result.kind == "code" and imp.match is None and imp.preview.title.full_text == "Road trip 🚗"
-assert imp.preview.channel.full_text == "100 songs, 4 h 42 min, from a Tapedeck share code", imp.preview.channel.full_text
+assert imp.preview.channel.full_text == "100 songs, 4 h 42 min, from a BPB share code", imp.preview.channel.full_text
 imp.on_primary()
 assert imp.update_check.isHidden() and imp.new_check.isChecked() and imp.name_input.text() == "Road trip 🚗"
 imp.on_primary()

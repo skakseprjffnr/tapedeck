@@ -1,9 +1,9 @@
-"""Every check for Tapedeck: python tests/run.py
+"""Every check for BPB: python tests/run.py
 
 The desktop suites run against tests/stubs, stand-ins for PySide6, so no Qt or display is needed.
 The rest look over the Android sources, the Windows build files and the phone app's icons, and
 simulate the phone's piece downloads and song sources. Only test_qr needs extra packages
-(numpy, opencv-python-headless), to read the QR codes Tapedeck draws.
+(numpy, opencv-python-headless), to read the QR codes BPB draws.
 """
 import os
 import subprocess

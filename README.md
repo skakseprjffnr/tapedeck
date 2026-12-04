@@ -1,31 +1,36 @@
-# Tapedeck
+# BPB
 
 A personal YouTube playlist builder for Arch Linux, Windows and Android. Songs
 live in categories and play as audio. No Google account needed.
 
+BPB used to be called Tapedeck. Updating moves everything over by itself: on
+the computer, the library, settings and saved songs move to BPB's folders the
+first time it starts; the phone app installs as an update, songs and all.
+Share and library codes made before the rename still work.
+
 ## Install
 
 ```sh
-cd tapedeck
+cd bpb
 makepkg -si
 ```
 
 This pulls in `pyside6`, `yt-dlp`, `yt-dlp-ejs` (which brings `deno`) and
-`mpv`, then adds Tapedeck to your app launcher. Remove it later with
-`sudo pacman -R tapedeck`.
+`mpv`, then adds BPB to your app launcher. Remove it later with
+`sudo pacman -R bpb`.
 
 Optional extras: `ttf-ibm-plex` (the intended typeface), `mpv-mpris`
 (media keys and desktop controls), `ffmpeg` (videos above 360p, and MP3s),
 `jre-openjdk` (NewPipe as the downloader).
 
-Only one Tapedeck runs at a time: opening it again brings the open window
+Only one BPB runs at a time: opening it again brings the open window
 forward, since two would overwrite each other's library.
 
 To run it without installing:
 
 ```sh
 sudo pacman -S --needed pyside6 yt-dlp yt-dlp-ejs mpv
-python tapedeck.py
+python bpb.py
 ```
 
 ## Using it
@@ -35,8 +40,8 @@ python tapedeck.py
 | Click a category in the left sidebar | Open its own page with every song |
 | Click **All categories** | Go back to the two-column overview |
 | Click **+** (bottom right) | Add a song, add a category, or import a playlist. On a category's page, that category is pre-ticked |
-| **+** → **Import Playlist** | Paste a YouTube playlist link, a Tapedeck share code, a whole-library code, or YouTube links (one per line); its songs go into a new category or into categories you pick |
-| Right-click a category or its tab → **Share or export…** | Copy a share code for other Tapedeck users, or the songs' YouTube links. Category pages also have a share button |
+| **+** → **Import Playlist** | Paste a YouTube playlist link, a BPB share code, a whole-library code, or YouTube links (one per line); its songs go into a new category or into categories you pick |
+| Right-click a category or its tab → **Share or export…** | Copy a share code for other BPB users, or the songs' YouTube links. Category pages also have a share button |
 | Double-click a category's **title** | Rename it, on its card or its page (Enter saves, Esc cancels). Its subtitle works the same way |
 | Click **▶** on a category | Play it top to bottom (click **■** to stop) |
 | Click **shuffle** on a category | Play it in random order, or switch shuffle on or off mid-song |
@@ -69,18 +74,18 @@ Keyboard: **Space** play/pause, **←/→** back or forward 5 seconds, **F11**
 full screen, **Ctrl+,** settings, **Ctrl+Q** quit (also stops playback).
 
 Zoom: **Ctrl+scroll** or **Ctrl+plus/minus** makes everything bigger or
-smaller, from 70% to 180%; **Ctrl+0** goes back to 100%. Tapedeck remembers
+smaller, from 70% to 180%; **Ctrl+0** goes back to 100%. BPB remembers
 your zoom, and music keeps playing while it changes.
 
 ## Sharing playlists
 
 **Share or export** a category to get either:
 
-- **A share code** (starts with `tapedeck:1:`). A friend pastes it into
+- **A share code** (starts with `bpb:1:`). A friend pastes it into
   **+** → **Import Playlist** and gets the same name, subtitle, song order and
   renamed titles. It's about 18 characters per song, so 100 songs come to
   roughly 1,800 characters; very long codes can be sent as a text file.
-- **YouTube links**, one per line, for sharing anywhere else. Tapedeck can
+- **YouTube links**, one per line, for sharing anywhere else. BPB can
   import a list like that too.
 
 **Keeping a playlist in step with a friend.** Copies made from share codes
@@ -90,15 +95,28 @@ their order, and picks up renames. Changes only travel when someone sends a
 new code, and updating replaces your version with theirs, so if you both
 edited it, agree on whose copy to keep first.
 
-## Copying to your phone
+## Syncing with your phone
 
-Click the **phone** button at the top of the sidebar. Tapedeck shows a QR code;
-in the Android app, tap **Import**, then **Scan QR code**. The phone downloads
-your whole library from this computer over Wi-Fi: every category, song order,
-title, length, and your accent color.
+Click the **phone** button at the top of the sidebar. BPB shows a QR code; in
+the Android app, tap the **sync** button (the circling arrow at the top), then
+**Scan your computer's code**. Syncing goes both ways: songs and categories
+you added, removed, renamed or deleted on either one since the last sync end
+up on both.
+
+- New songs from the phone go to the top of their category here, and are saved
+  the way songs you add yourself are.
+- If both sides renamed the same category, the computer's name wins.
+- A category deleted on one side is deleted on the other, unless it was changed
+  there in the meantime: then it stays, so nothing you added is lost.
+- The first sync (or a phone that never synced before) only adds: nothing is
+  removed or deleted until both sides have a sync in common.
+- The phone remembers each sync, so the computer doesn't need to: any number
+  of phones can sync with the same computer.
+- Daily library backups (see "Where things are kept") cover anything you'd
+  rather have back.
 
 - Your phone and computer need to be on the same Wi-Fi. If your computer asks
-  whether Tapedeck may use the network, allow it (private networks are enough).
+  whether BPB may use the network, allow it (private networks are enough).
 - Songs already saved on this computer are copied straight to the phone over
   Wi-Fi, which is much faster than YouTube. The window counts them and shows
   the speed ("Sending songs to your phone: 37 of 85, 12.4 MB/s"); keep it open
@@ -107,9 +125,9 @@ title, length, and your accent color.
 - The QR code only works while that window is open, and it's a one-time
   address that serves nothing else.
 - On another network, click **Copy code** instead, send the code to your phone
-  (a message to yourself works), and paste it into the app's Import screen.
-- Sending again later updates the phone's copies to match instead of adding
-  duplicates.
+  (a message to yourself works), and paste it into the app's **Sync & import**
+  screen. That copies one way only: the phone's own changes stay on the phone
+  until you sync.
 - The same code also works in **+** → **Import Playlist** on another computer,
   for moving your whole library there.
 
@@ -125,15 +143,15 @@ Add song also has **Download audio** (ticked to start with) and **Download
 video**, each with its settings below. Settings, under **When adding a song**,
 chooses which are ticked to start with and the video quality and format.
 
-- mpv draws inside Tapedeck's window on X11 and Windows. On a Wayland desktop,
-  Tapedeck runs through XWayland for this (set `QT_QPA_PLATFORM` yourself to
+- mpv draws inside BPB's window on X11 and Windows. On a Wayland desktop,
+  BPB runs through XWayland for this (set `QT_QPA_PLATFORM` yourself to
   override it).
 - Above 360p, YouTube sends video and sound separately, and joining them needs
   ffmpeg (Arch has it with mpv; on Windows, `winget install ffmpeg`).
 
 ## Appearance and where songs go
 
-Settings, under **Appearance**, switches between Tapedeck's dark theme and your
+Settings, under **Appearance**, switches between BPB's dark theme and your
 system's theme (its colors, light or dark, and its accent), and follows the
 system when it changes. KDE's colors come through directly; on GNOME, Qt uses
 GTK's colors when `QT_QPA_PLATFORMTHEME=gtk3` is set in your environment.
@@ -178,11 +196,11 @@ With it on, saving by hand puts those songs first in line.
 ## Age-restricted songs
 
 YouTube plays age-restricted videos only for a signed-in account old enough to
-see them. Google blocks its sign-in page inside apps like this one, so Tapedeck
+see them. Google blocks its sign-in page inside apps like this one, so BPB
 uses the YouTube sign-in of a web browser instead:
 
 1. Sign in at youtube.com in your browser (Firefox is the most dependable).
-2. In Tapedeck, open Settings (the gear), choose the browser under **YouTube
+2. In BPB, open Settings (the gear), choose the browser under **YouTube
    account**, and click **Check** to make sure the sign-in is there.
 3. Click **Save**. Songs that failed because of their age restriction try again.
 
@@ -198,23 +216,23 @@ replace the sign-in in it). Notes:
   `sudo pacman -S python-secretstorage`.
 
 The phone app can't sign in (its YouTube engine has no accounts), and it doesn't
-need to: age-restricted songs saved on your computer reach the phone through
-Copy to your phone, and then play from the phone's own copy, offline.
+need to: age-restricted songs saved on your computer reach the phone when you
+sync, and then play from the phone's own copy, offline.
 
 ## Following playlists
 
 A category can follow a YouTube playlist: songs added to the playlist are added
 to the category. That makes YouTube your quickest way to add songs, from any
-device: add a song to the playlist in the YouTube app, and Tapedeck picks it up.
+device: add a song to the playlist in the YouTube app, and BPB picks it up.
 
 - To follow one, tick **Keep adding new songs** when you import a playlist, or
   choose **Follow a YouTube playlist…** from a category's menu (right-click it).
-- Tapedeck checks every followed playlist each time it starts. To check
+- BPB checks every followed playlist each time it starts. To check
   sooner, use the circling-arrow button at the top of the sidebar (all of
   them) or on a category's page (just that one). It tells you what came in.
-- Only songs Tapedeck hasn't seen in the playlist before are added, at the top
+- Only songs BPB hasn't seen in the playlist before are added, at the top
   of the category, and saved like songs you add yourself. Songs removed from
-  the playlist stay in Tapedeck, and a song you remove from the category
+  the playlist stay in BPB, and a song you remove from the category
   doesn't come back.
 - Public and unlisted playlists work as they are; private ones (such as
   Watch later) need yt-dlp signed in. Mixes can't be followed, since YouTube
@@ -233,7 +251,7 @@ private videos in a playlist are left out.
 ## How songs start instantly
 
 YouTube makes every player wait about five seconds before a song's audio is
-available, and there's no way around that. So Tapedeck saves each song's
+available, and there's no way around that. So BPB saves each song's
 audio to disk once, and plays saved songs straight from there: they start
 immediately, and back-to-back songs play without a gap.
 
@@ -257,13 +275,13 @@ The Windows files have to be built on Windows. There are two ways.
 
 **On GitHub, no Windows PC needed.** Put this folder in a GitHub repository,
 open its **Actions** tab, choose **Windows build** and click **Run workflow**.
-After about ten minutes, download **Tapedeck-windows** from the run's
+After about ten minutes, download **BPB-windows** from the run's
 Artifacts. It contains:
 
-- `Tapedeck-1.1.0-windows-setup.exe`, an installer that needs no admin rights
-- `Tapedeck-1.1.0-windows-portable.zip`, which runs from any folder
+- `BPB-1.2.0-windows-setup.exe`, an installer that needs no admin rights
+- `BPB-1.2.0-windows-portable.zip`, which runs from any folder
 
-Pushing a tag such as `v1.1.0` builds the same files (and the Android app) and
+Pushing a tag such as `v1.2.0` builds the same files (and the Android app) and
 attaches them to that release, which makes them easy to share.
 
 **On a Windows PC.** Install Python 3.11 or newer, plus Inno Setup 6 if you
@@ -279,28 +297,53 @@ The files land in `windows\out`.
 
 - The installer isn't code-signed, so Windows SmartScreen may say it
   "protected your PC". Click **More info**, then **Run anyway**.
-- The library and settings live in `%APPDATA%\Tapedeck`; saved songs,
-  thumbnails and the log in `%LOCALAPPDATA%\Tapedeck`. Uninstalling keeps
+- The library and settings live in `%APPDATA%\BPB`; saved songs,
+  thumbnails and the log in `%LOCALAPPDATA%\BPB`. Uninstalling keeps
   them, so reinstalling brings everything back.
-- Tapedeck updates its copy of yt-dlp about once a day, because YouTube
+- BPB updates its copy of yt-dlp about once a day, because YouTube
   changes often.
 
 ## Android
 
-The Android app is a separate program in the `android` folder, because Android
-doesn't let apps run mpv or yt-dlp. It uses NewPipeExtractor, the library behind
-the NewPipe app, which handles YouTube's checks on the phone itself.
+The Android app is a separate program in the `android` folder, written for
+Android itself (it can't run mpv).
 
-It plays what you copy over from your computer: play, shuffle and repeat-one,
-in the background with lock-screen and notification controls. Drag the bar
-under the player to move back or forward through a song. You can copy a song's
-links, remove songs, and delete categories. Adding songs on the phone itself
-isn't there yet: add them on your computer, then send the library again.
+It plays your library, synced with your computer: play, shuffle and
+repeat-one, in the background with lock-screen and notification controls. Drag
+the bar under the player to move back or forward through a song. You can add
+songs, copy a song's links, remove songs, and delete categories, and the next
+sync takes all of that to your computer.
+
+### Adding songs
+
+Tap **+** at the top, paste one or more YouTube links (videos or a playlist),
+pick the categories (or name a new one), and tap **Add**. Quicker still: in
+the YouTube app, tap **Share** on a video or playlist and choose **BPB**.
+
+- New songs go to the top of each category you pick, with their titles and
+  lengths filled in.
+- They're saved for offline like the rest; with automatic saving off, a switch
+  keeps them saved anyway. Another switch downloads their videos too.
+- A category's own menu has **Add songs** as well, with that category ticked.
+
+### How the phone gets songs
+
+Two YouTube engines, one after the other: NewPipeExtractor (the library behind
+the NewPipe app) first, because it answers in about a second, and yt-dlp
+whenever NewPipe can't get a song. A song only fails if both fail.
+
+- yt-dlp comes with its own Python and QuickJS (for YouTube's JavaScript
+  checks), through youtubedl-android. It updates itself at most once a day, so
+  when YouTube changes something it usually keeps working without a new APK.
+- Carrying Python makes the APK much larger than before. It includes the two
+  kinds of processors phones use (64-bit and older 32-bit ARM).
+- Neither engine can sign in, so age-restricted songs come from your computer
+  when you sync.
 
 ### Playing offline
 
-Right after an import, the phone saves every song in the background: the ones
-your computer has saved come straight from it over Wi-Fi (while its Copy to
+Right after a sync, the phone saves every song in the background: the ones
+your computer has saved come straight from it over Wi-Fi (while its Sync with
 your phone window is open), and the rest from YouTube. A progress bar at the
 top of the library (and a notification) shows how far along it is, with the
 speed: "Saving songs for offline: 37 of 120", "Copying from your computer at
@@ -316,7 +359,7 @@ start instantly and work offline, and the rest stream.
   player does it: YouTube slows a single open-ended download to a crawl.
 - It keeps going with the screen off, and picks up where it left off if the
   app or the phone restarts.
-- Songs you remove, here or by sending an updated library, are deleted from
+- Songs you remove, here or on your computer (once you sync), are deleted from
   the phone.
 - Jumping anywhere in a song is instant: the player keeps the whole song loaded,
   including what's already played.
@@ -324,7 +367,7 @@ start instantly and work offline, and the rest stream.
   remembered stream addresses, and turns automatic saving off so they stay
   deleted. **Clear and re-save all** deletes them and saves every song again in
   the format and quality chosen now (for example, after changing the quality).
-- Progress shows in a notification only if Tapedeck may show notifications. If
+- Progress shows in a notification only if BPB may show notifications. If
   you said no when it asked, the saving panel has a shortcut to turn them on.
 - If saving ever seems stuck, open Settings and tap **Copy saving details**. It
   lists what's saving, what it's waiting for, and any errors, ready to paste
@@ -347,7 +390,7 @@ with the song, and if it isn't saved yet there's a button to download it.
 ### Settings
 
 Tap the **gear** at the top of the library (it also shows where saved songs are
-kept; they're in the player's own format, inside Tapedeck's private storage, so
+kept; they're in the player's own format, inside BPB's private storage, so
 file managers can't open them):
 
 - **Accent color**, as on the computer: the same eight presets, or any hex code,
@@ -360,12 +403,12 @@ file managers can't open them):
 - **Saving songs**: saving every song automatically, mobile data, and deleting
   saved songs. **Saved songs folder** chooses this phone, the phone's shared
   storage (reachable over USB, in Android/data/app.tapedeck.player) or an SD
-  card; the songs move when Tapedeck next starts (**Restart now** does it). With automatic saving off, a song's or category's menu saves it
+  card; the songs move when BPB next starts (**Restart now** does it). With automatic saving off, a song's or category's menu saves it
   by hand (**Save to this phone**), and **Remove from this phone** deletes it.
 
 ### Installing it
 
-Download `Tapedeck-<version>-android.apk` from your GitHub release on the
+Download `BPB-<version>-android.apk` from your GitHub release on the
 phone and open it. Android asks you to allow installing apps from your browser
 or file manager the first time.
 
@@ -387,30 +430,32 @@ can send it again from your computer).
 ### Building it
 
 On GitHub: **Actions** → **Android build** → **Run workflow**, then download
-**Tapedeck-android** from the run's Artifacts. Tag pushes build it
+**BPB-android** from the run's Artifacts. Tag pushes build it
 automatically, alongside the Windows files. To build it yourself, open the
 `android` folder in Android Studio.
 
 ### Notes
 
-- If YouTube changes something and songs stop playing on the phone, the fix
-  is usually a newer NewPipeExtractor: change its version in
+- If YouTube changes something, yt-dlp usually catches up by itself within a
+  day or so. If songs still fail on the phone, a newer NewPipeExtractor or
+  youtubedl-android is the fix: change its version in
   `android/app/build.gradle.kts` and push a new tag.
-- NewPipeExtractor is licensed under the GPLv3, so the app built with it is
-  too. That's fine for you and your friends; since the source is in your
-  public repository, sharing the APK already meets the license's terms.
+- NewPipeExtractor and youtubedl-android are licensed under the GPLv3, so the
+  app built with them is too. That's fine for you and your friends; since the
+  source is in your public repository, sharing the APK already meets the
+  license's terms.
 
 ## Where things are kept (Linux)
 
 Settings has an **Open folder** button for the saved songs.
 
-- Library: `~/.local/share/tapedeck/library.json` (plain JSON, safe to back up)
-- Library backups: `~/.local/share/tapedeck/backups/` (one a day, the last
-  seven). To go back to one, quit Tapedeck and copy it over `library.json`.
-- Settings (volume, saving on/off): `~/.local/share/tapedeck/settings.json`
-- Saved songs: `~/.cache/tapedeck/audio/` (removed songs are deleted from here)
-- Thumbnails: `~/.cache/tapedeck/thumbs/`
-- Log: `~/.local/state/tapedeck/tapedeck.log`
+- Library: `~/.local/share/bpb/library.json` (plain JSON, safe to back up)
+- Library backups: `~/.local/share/bpb/backups/` (one a day, the last
+  seven). To go back to one, quit BPB and copy it over `library.json`.
+- Settings (volume, saving on/off): `~/.local/share/bpb/settings.json`
+- Saved songs: `~/.cache/bpb/audio/` (removed songs are deleted from here)
+- Thumbnails: `~/.cache/bpb/thumbs/`
+- Log: `~/.local/state/bpb/bpb.log`
 
 ## Checking changes
 
@@ -418,13 +463,13 @@ Settings has an **Open folder** button for the saved songs.
 for Qt, so no display is needed), plus checks of the Android sources, the
 Windows build files and the phone app's icons. GitHub runs it on every push.
 The QR test reads codes with OpenCV: `pip install numpy opencv-python-headless`.
-None of this is installed with Tapedeck.
+None of this is installed with BPB.
 
 ## If playback stops working
 
-1. Read the message Tapedeck shows. It names the problem when it can.
+1. Read the message BPB shows. It names the problem when it can.
 2. Update first, since yt-dlp usually fixes YouTube changes within days:
    `sudo pacman -Syu`.
-3. Run `tapedeck --debug` (or `python tapedeck.py --debug`) from a terminal
+3. Run `bpb --debug` (or `python bpb.py --debug`) from a terminal
    and try again. Everything yt-dlp and mpv report appears there and in the
    log file, along with their versions.

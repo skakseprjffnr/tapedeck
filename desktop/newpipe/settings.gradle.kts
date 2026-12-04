@@ -1,1 +1,1 @@
-rootProject.name = "tapedeck-newpipe"
+rootProject.name = "bpb-newpipe"

@@ -17,6 +17,8 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("TAPEDECK_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("TAPEDECK_VERSION") ?: "dev"
+        // yt-dlp brings its own Python, built per processor type: these two cover phones.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -49,6 +51,7 @@ android {
     }
 
     packaging {
+        jniLibs { useLegacyPackaging = true }  // yt-dlp's Python runs from the unpacked libraries
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -85,6 +88,9 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    // yt-dlp, with Python and QuickJS (for YouTube's JavaScript challenges): the second try
+    // when NewPipe can't get a song, and it updates itself.
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil-compose:2.7.0")

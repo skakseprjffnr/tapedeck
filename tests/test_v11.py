@@ -7,7 +7,7 @@ from pathlib import Path
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 import test_v9
 from test_v9 import FakeProcess, started
@@ -36,10 +36,10 @@ assert t.ON_ACCENT in ("#000000", "#f4f4f4", "#1a1a1a", "#ffffff"), t.ON_ACCENT
 assert t.ACCENT_WASH != "#0c1a1d", "accent shades follow the light background, not black"
 t.set_theme("dark", "#e5534b")
 assert (t.BLACK, t.WHITE, t.ACCENT) == ("#000000", "#ffffff", "#e5534b")
-t.set_theme("dark", t.DEFAULT_ACCENT); assert t.ACCENT_WASH == "#0c1a1d", "Tapedeck's tuned teal is back"
+t.set_theme("dark", t.DEFAULT_ACCENT); assert t.ACCENT_WASH == "#0c1a1d", "BPB's tuned teal is back"
 t.set_theme("neon", "#e5534b"); assert t.THEME["mode"] == "dark"
 t.QApplication.palette = staticmethod(lambda: (_ for _ in ()).throw(RuntimeError("odd theme")))
-t.set_theme("system", "#e5534b"); assert t.BLACK == "#000000", "a palette it can't read keeps Tapedeck's look"
+t.set_theme("system", "#e5534b"); assert t.BLACK == "#000000", "a palette it can't read keeps BPB's look"
 t.QApplication.palette = real_palette
 t.set_theme("dark", t.DEFAULT_ACCENT)
 print("1. the system theme: background, text, greys and accent come from the system palette, light or dark: ok")
@@ -162,7 +162,7 @@ class Inline:
     def start(self): self.target()
 t.threading.Thread = Inline
 told = []; cache.moved.connect(lambda ok, message: told.append((ok, message)))
-new = Path(base) / "Music" / "Tapedeck"
+new = Path(base) / "Music" / "BPB"
 cache.move_to(new)
 t.threading.Thread = real_thread
 assert cache.folder == new and (new / "aaaaaaaaaaa.webm").is_file() and (new / "videos" / "aaaaaaaaaaa.mp4").is_file()

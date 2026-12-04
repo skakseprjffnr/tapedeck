@@ -5,7 +5,7 @@ os = _os
 import random, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, ROOT)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""   # pretend mpv and yt-dlp are installed
 
 class FakeCache:

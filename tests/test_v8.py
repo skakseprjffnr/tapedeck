@@ -7,7 +7,7 @@ from pathlib import Path
 base = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = base + "/d"; os.environ["XDG_CACHE_HOME"] = base + "/c"; os.environ["XDG_STATE_HOME"] = base + "/s"
 sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
-import tapedeck as t
+import bpb as t
 t.missing_tools = lambda: ""
 from test_v8_helpers import FakeSocket, connection_for
 print("---- v0.9: songs from the computer ----")
@@ -15,7 +15,7 @@ print("---- v0.9: songs from the computer ----")
 folder = Path(base) / "audio"; folder.mkdir()
 song_a = folder / "aaaaaaaaaaa.webm"; song_a.write_bytes(os.urandom(1_000_000))
 song_b = folder / "bbbbbbbbbbb.m4a"; song_b.write_bytes(os.urandom(300_000))
-transfer = t.PhoneTransfer("tapedeck:lib:1:abc", {"aaaaaaaaaaa": song_a, "bbbbbbbbbbb": song_b})
+transfer = t.PhoneTransfer("bpb:lib:1:abc", {"aaaaaaaaaaa": song_a, "bbbbbbbbbbb": song_b})
 tok = transfer.token
 changes = []; transfer.progressed.connect(lambda: changes.append(1))
 

@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: Tapedeck-windows
+          name: BPB-windows
           path: windows/out/*
           if-no-files-found: error
 

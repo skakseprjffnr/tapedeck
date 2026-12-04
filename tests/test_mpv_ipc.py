@@ -27,7 +27,7 @@ rid = ipc.command("loadfile", "/x/a.webm", "replace", callback=replies.append)  
 proc = FakeProcess.all[-1]
 assert proc.program == "/usr/bin/mpv" and proc.started and ipc.running, "launched by full path"
 assert f"--input-ipc-server={ipc.socket_path}" in proc.args and "--idle=yes" in proc.args
-assert ipc.socket_path.endswith(".sock") and "tapedeck-mpv-" in ipc.socket_path
+assert ipc.socket_path.endswith(".sock") and "bpb-mpv-" in ipc.socket_path
 print("1. first command starts mpv with an IPC socket: ok")
 
 ipc._connect(); sock = ipc._socket

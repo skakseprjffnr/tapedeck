@@ -11,30 +11,30 @@ base = Path(tempfile.mkdtemp())
 
 # ── 1. Folders
 os.environ.update(XDG_DATA_HOME=str(base / "xd"), XDG_CACHE_HOME=str(base / "xc"), XDG_STATE_HOME=str(base / "xs"))
-assert t.user_dir("data") == base / "xd" / "tapedeck" and t.user_dir("tools") == base / "xd" / "tapedeck" / "tools"
+assert t.user_dir("data") == base / "xd" / "bpb" and t.user_dir("tools") == base / "xd" / "bpb" / "tools"
 t.IS_WINDOWS = True
 os.environ.update(APPDATA=str(base / "Roaming"), LOCALAPPDATA=str(base / "Local"))
-assert t.user_dir("data") == base / "Roaming" / "Tapedeck"
-assert t.user_dir("cache") == base / "Local" / "Tapedeck" / "Cache"
-assert t.user_dir("state") == base / "Local" / "Tapedeck" / "Logs"
-assert t.user_dir("tools") == base / "Local" / "Tapedeck" / "Tools"
+assert t.user_dir("data") == base / "Roaming" / "BPB"
+assert t.user_dir("cache") == base / "Local" / "BPB" / "Cache"
+assert t.user_dir("state") == base / "Local" / "BPB" / "Logs"
+assert t.user_dir("tools") == base / "Local" / "BPB" / "Tools"
 print("1. library and settings in AppData\\Roaming, cache/log/tools in AppData\\Local on Windows: ok")
 
 # ── 2. Hints point at the right fix
-assert "Reinstall Tapedeck" in t.install_hint("mpv") and "every day" in t.update_hint()
+assert "Reinstall BPB" in t.install_hint("mpv") and "every day" in t.update_hint()
 t.IS_WINDOWS = False
 assert t.install_hint("mpv") == "Install it with: sudo pacman -S mpv"
 assert t.install_hint("deno") == "Install it with: sudo pacman -S deno yt-dlp-ejs"
 assert "pacman -Syu" in t.describe_failure(["[ffmpeg] HTTP error 403 Forbidden"])
 print("2. fix-it hints: pacman on Arch, reinstall/auto-update on Windows: ok")
 
-# ── 3. Bundled tools next to Tapedeck.exe, copied where yt-dlp can update itself
-app = base / "Program" / "Tapedeck"; (app / "tools").mkdir(parents=True)
+# ── 3. Bundled tools next to BPB.exe, copied where yt-dlp can update itself
+app = base / "Program" / "BPB"; (app / "tools").mkdir(parents=True)
 (app / "tools" / "yt-dlp.exe").write_bytes(b"old build")
 (app / "tools" / "mpv.exe").write_bytes(b"mpv")
-sys.frozen, sys.executable = True, str(app / "Tapedeck.exe")
+sys.frozen, sys.executable = True, str(app / "BPB.exe")
 assert t.bundled_tools() == app / "tools"
-t.IS_WINDOWS, t.TOOLS_DIR = True, base / "Local" / "Tapedeck" / "Tools"
+t.IS_WINDOWS, t.TOOLS_DIR = True, base / "Local" / "BPB" / "Tools"
 os.environ["PATH"] = "/usr/bin"
 t.setup_tools()
 copy = t.TOOLS_DIR / "yt-dlp.exe"
@@ -44,7 +44,7 @@ assert parts[:3] == [str(t.TOOLS_DIR), str(app / "tools"), "/usr/bin"], parts
 copy.write_bytes(b"self-updated"); os.utime(copy, (time.time() + 3600,) * 2)
 t.setup_tools(); assert copy.read_bytes() == b"self-updated", "an updated copy isn't replaced by an older bundled one"
 (app / "tools" / "yt-dlp.exe").write_bytes(b"newer install"); os.utime(app / "tools" / "yt-dlp.exe", (time.time() + 7200,) * 2)
-t.setup_tools(); assert copy.read_bytes() == b"newer install", "a newer Tapedeck brings a newer yt-dlp"
+t.setup_tools(); assert copy.read_bytes() == b"newer install", "a newer BPB brings a newer yt-dlp"
 del sys.frozen
 print("3. bundled mpv/yt-dlp/deno found; yt-dlp copied somewhere it can update itself; PATH order right: ok")
 
@@ -60,7 +60,7 @@ print("4. tools run by full path when found: ok")
 # ── 5. mpv's control channel
 t.IS_WINDOWS = True
 ipc = t.MpvIpc()
-assert ipc.socket_path == "\\\\.\\pipe\\tapedeck-mpv-" + str(os.getpid()), ipc.socket_path
+assert ipc.socket_path == "\\\\.\\pipe\\bpb-mpv-" + str(os.getpid()), ipc.socket_path
 unlinked = []; real_unlink = os.unlink; os.unlink = lambda p: unlinked.append(p)
 ipc._remove_socket(); assert not unlinked, "named pipes aren't files"
 t.IS_WINDOWS = False; ipc2 = t.MpvIpc(); ipc2._remove_socket()
@@ -101,7 +101,7 @@ print("7. Windows checks for a newer yt-dlp about once a day; Linux doesn't: ok"
 
 # ── 8. The windowed .exe has no console
 for h in list(t.log.handlers): t.log.removeHandler(h)
-t.STATE_DIR, t.LOG_FILE = base / "logs", base / "logs" / "tapedeck.log"
+t.STATE_DIR, t.LOG_FILE = base / "logs", base / "logs" / "bpb.log"
 real_stderr, sys.stderr = sys.stderr, None
 t.setup_logging()
 sys.stderr = real_stderr

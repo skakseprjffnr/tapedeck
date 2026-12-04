@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Tapedeck
+Name=BPB
 GenericName=Playlist Builder
 Comment=Sort YouTube songs into categories and play them with mpv
-Exec=tapedeck
-Icon=tapedeck
+Exec=bpb
+Icon=bpb
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=youtube;playlist;music;mpv;

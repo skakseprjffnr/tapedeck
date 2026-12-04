@@ -1,4 +1,4 @@
-package tapedeck;
+package bpb;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -39,8 +39,8 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 
 /**
- * Tapedeck's NewPipe helper: one command in, one line of JSON out, in yt-dlp's shapes where
- * yt-dlp has one, so Tapedeck reads both the same way.
+ * BPB's NewPipe helper: one command in, one line of JSON out, in yt-dlp's shapes where
+ * yt-dlp has one, so BPB reads both the same way.
  *
  *   info ID                                   title, channel, duration
  *   stream ID [--format auto|opus|aac] [--quality best|medium|small]
@@ -87,7 +87,7 @@ public final class NewPipeHelper {
         }
     }
 
-    /** Answers requests until Tapedeck closes the input, four at a time. */
+    /** Answers requests until BPB closes the input, four at a time. */
     private static void serve() throws IOException, InterruptedException {
         ExecutorService pool = Executors.newFixedThreadPool(4);
         BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
