@@ -5,6 +5,7 @@ plugins {
 }
 
 repositories {
+    maven("https://maven-central.storage-download.googleapis.com/maven2/")  // Google's mirror of Maven Central, which turns busy machines away
     mavenCentral()
     maven("https://jitpack.io")  // NewPipeExtractor
 }
