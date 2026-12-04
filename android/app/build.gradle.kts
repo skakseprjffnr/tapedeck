@@ -71,6 +71,19 @@ android {
     }
 }
 
+// With android.dependency.useConstraints=false (see gradle.properties), this Android Gradle plugin
+// compares the compile and runtime classpaths with a task of its own instead, and that task fails
+// on its own inputs ("Could not serialize value of type Info"). It only compares versions, so
+// it's switched off: matched by its class, and by its name in case the class is renamed.
+tasks.configureEach {
+    val type = javaClass.name
+    if ("ClasspathCheck" in type || "ClasspathComparison" in type ||
+        (name.startsWith("check") && name.endsWith("Classpath"))
+    ) {
+        enabled = false
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
