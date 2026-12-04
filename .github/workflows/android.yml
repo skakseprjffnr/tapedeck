@@ -52,7 +52,7 @@ jobs:
         env:
           TAPEDECK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          gradle --no-daemon assembleRelease
+          gradle --no-daemon --stacktrace assembleRelease  # a failure names its cause
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/BPB-${TAPEDECK_VERSION}-android.apk"
 

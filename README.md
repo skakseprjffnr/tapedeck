@@ -278,10 +278,10 @@ open its **Actions** tab, choose **Windows build** and click **Run workflow**.
 After about ten minutes, download **BPB-windows** from the run's
 Artifacts. It contains:
 
-- `BPB-1.2.1-windows-setup.exe`, an installer that needs no admin rights
-- `BPB-1.2.1-windows-portable.zip`, which runs from any folder
+- `BPB-1.2.2-windows-setup.exe`, an installer that needs no admin rights
+- `BPB-1.2.2-windows-portable.zip`, which runs from any folder
 
-Pushing a tag such as `v1.2.1` builds the same files (and the Android app) and
+Pushing a tag such as `v1.2.2` builds the same files (and the Android app) and
 attaches them to that release, which makes them easy to share.
 
 **On a Windows PC.** Install Python 3.11 or newer, plus Inno Setup 6 if you

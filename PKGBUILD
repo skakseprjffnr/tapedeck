@@ -1,6 +1,6 @@
 # Personal package. Build and install with: makepkg -si
 pkgname=bpb
-pkgver=1.2.1
+pkgver=1.2.2
 pkgrel=1
 pkgdesc="Personal YouTube playlist builder: categories, drag-to-reorder, audio playback via mpv"
 arch=('any')
