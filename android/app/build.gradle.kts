@@ -69,6 +69,14 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+
+    // A list of the app's libraries for the Play Store, which BPB doesn't use. Making it reads
+    // Gradle's whole dependency graph, which yt-dlp's library makes Gradle trip over
+    // (collectReleaseDependencies fails); the APK doesn't need it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
 }
 
 // With android.dependency.useConstraints=false (see gradle.properties), this Android Gradle plugin

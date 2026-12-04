@@ -69,7 +69,7 @@ from PySide6.QtWidgets import (
 APP_NAME = "BPB"
 APP_ID = "bpb"
 IS_WINDOWS = sys.platform == "win32"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 
 # ── Design tokens ────────────────────────────────────────────────────────────
 # Strict black and white. The accent only marks actions and what is playing.
