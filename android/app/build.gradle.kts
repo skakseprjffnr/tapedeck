@@ -58,6 +58,9 @@ android {
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE*",
                 "META-INF/NOTICE*",
+                "META-INF/INDEX.LIST",
+                "module-info.class",
+                "META-INF/versions/*/module-info.class",
             )
         }
     }
